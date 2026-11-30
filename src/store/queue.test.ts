@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { TaskPayload, TaskResult } from '../lib/backend/types';
+import type { Progress, TaskPayload, TaskResult } from '../lib/backend/types';
 import { hasPendingOutputs, useQueue } from './queue';
 
 const { saveOutput } = vi.hoisted(() => ({ saveOutput: vi.fn() }));
@@ -31,9 +31,60 @@ const reset = () => {
   saveOutput.mockReset();
 };
 
-afterEach(reset);
+afterEach(() => {
+  reset();
+  vi.useRealTimers();
+});
 
 describe('task queue recovery', () => {
+  it('keeps estimated progress below completion until the task succeeds', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'] });
+    let finish!: (value: TaskResult) => void;
+    const gate = new Promise<TaskResult>((resolve) => { finish = resolve; });
+    const taskPromise = useQueue.getState().submit(task, undefined, async () => gate);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(useQueue.getState().items[0]).toMatchObject({
+      status: 'running',
+      progressEstimated: true,
+      progress: { done: 90, total: 100 },
+    });
+
+    finish(result);
+    await taskPromise;
+    expect(useQueue.getState().items[0]).toMatchObject({
+      status: 'succeeded',
+      progress: { done: 100, total: 100 },
+      progressBeforeCompletion: { done: 90, total: 100 },
+    });
+    await vi.advanceTimersByTimeAsync(400);
+    expect(useQueue.getState().items[0]?.progressBeforeCompletion).toBeUndefined();
+  });
+
+  it('switches to measured progress when a partial value is available', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'setTimeout', 'clearTimeout', 'performance'] });
+    let finish!: (value: TaskResult) => void;
+    let report!: (progress: Progress) => void;
+    const gate = new Promise<TaskResult>((resolve) => { finish = resolve; });
+    const taskPromise = useQueue.getState().submit(task, undefined, async (_payload, options) => {
+      report = options.onProgress;
+      return gate;
+    });
+
+    report({ done: 0, total: 100, phase: 'decoding', unit: 'pixels' });
+    expect(useQueue.getState().items[0]?.progressEstimated).toBe(true);
+    report({ done: 25, total: 100, phase: 'transforming', unit: 'pixels' });
+    expect(useQueue.getState().items[0]).toMatchObject({
+      progressEstimated: false,
+      progress: { done: 25, total: 100 },
+    });
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(useQueue.getState().items[0]?.progress?.done).toBe(25);
+    finish(result);
+    await taskPromise;
+  });
+
   it('limits concurrent image jobs while allowing other media to run', async () => {
     useQueue.getState().setConcurrency(2);
     let finishFirst!: (value: TaskResult) => void;

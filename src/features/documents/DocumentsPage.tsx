@@ -2,8 +2,9 @@ import { useCallback, useState } from 'react';
 import { DropZone } from '../../components/DropZone';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { LimitNotice } from '../../components/LimitNotice';
+import { ProgressBar } from '../../components/ProgressBar';
 import { getBackend } from '../../lib/backend';
-import { submitTask } from '../../store/queue';
+import { submitTask, useTaskProgress } from '../../store/queue';
 import { formatBytes } from '../../lib/errors';
 import type { InputRef, TaskResult, ToolError } from '../../lib/backend/types';
 import { useCapabilities } from '../../store/capabilities';
@@ -19,6 +20,7 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
   const [result, setResult] = useState<string | null>(null);
   const [pendingOutput, setPendingOutput] = useState<PendingOutput | null>(null);
   const [busy, setBusy] = useState(false);
+  const [conversionTask, setTaskId] = useTaskProgress();
   const [downloadOpenFailed, setDownloadOpenFailed] = useState(false);
 
   const openLibreOfficeDownload = async () => {
@@ -38,10 +40,11 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
   const adoptFiles = useCallback(([ref]: InputRef[]) => {
     if (!ref) return;
     setFile(ref);
+    setTaskId(null);
     setPendingOutput(null);
     setError(null);
     setResult(null);
-  }, []);
+  }, [setTaskId]);
 
   const pick = useCallback(async () => {
     const backend = await getBackend();
@@ -92,6 +95,7 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
         isNative
           ? { kind: 'office.convert', input: file, direction }
           : { kind: 'office.structure', input: file, direction },
+        { onQueued: setTaskId },
       );
       if (isNative) {
         setResult(`已生成 ${out.outputName}（LibreOffice 原生转换）`);
@@ -130,6 +134,7 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
             {busy ? '处理中…' : browserConversion ? '开始结构化转换' : '开始转换'}
           </button>
         </div>
+        {conversionTask && <ProgressBar item={conversionTask} style={{ marginTop: 12 }} />}
       </div>
 
       {browserConversion && (

@@ -3,9 +3,10 @@
 // 这里只负责「何时请求哪一页」以及把 ImageBitmap 画到 <canvas> 上。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { ProgressBar } from '../../components/ProgressBar';
 import { getBackend } from '../../lib/backend';
 import { getPdfRenderBackend, PdfRenderBackend } from '../../lib/backend/web/pdfRenderBackend';
-import { submitTask } from '../../store/queue';
+import { submitTask, useTaskProgress } from '../../store/queue';
 import { useCapabilities } from '../../store/capabilities';
 import type { InputRef, PageRange, ToolError } from '../../lib/backend/types';
 
@@ -45,7 +46,7 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
   const [rangeText, setRangeText] = useState(`1-${Math.min(pageCount, 3)}`);
   const [longImage, setLongImage] = useState(false);
   const [visible, setVisible] = useState<Set<number>>(() => new Set([1, 2, 3].filter((p) => p <= pageCount)));
-  const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
+  const [exportTask, setTaskId] = useTaskProgress();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -166,7 +167,7 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
       return;
     }
     setBusy(true);
-    setProgress(null);
+    setTaskId(null);
     setNotice(null);
     try {
       const backend = await getBackend();
@@ -175,7 +176,7 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
         const out = await submitTask({
           kind: 'pdf.render', input,
           params: { dpi, pages: rangeText.trim() ? ranges : [], format, quality, background: '#ffffff', longImage },
-        }, batch ? undefined : { onProgress: ({ done, total }) => setProgress({ done, total }) }, async (payload, options) => {
+        }, batch ? undefined : { onQueued: setTaskId }, async (payload, options) => {
           if (payload.kind !== 'pdf.render') throw new Error('Expected PDF render task');
           const source = payload.input.file ?? (backend.readPdf
             ? new File([await backend.readPdf(payload.input)], payload.input.name, { type: 'application/pdf' })
@@ -213,9 +214,8 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
       onErrorRef.current(e as ToolError);
     } finally {
       setBusy(false);
-      setProgress(null);
     }
-  }, [file, pageCount, dpi, format, quality, rangeText, longImage, batch, maxPages]);
+  }, [file, pageCount, dpi, format, quality, rangeText, longImage, batch, maxPages, setTaskId]);
 
   const pageNumbers = reorder?.order ?? Array.from({ length: pageCount }, (_, i) => i + 1);
 
@@ -259,10 +259,11 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
 
       <div className="row" style={{ marginTop: 12, gap: 10 }}>
         <button className="primary" onClick={() => void exportImages()} disabled={busy}>
-          {busy ? (progress ? `导出中 ${progress.done}/${progress.total}…` : '导出中…') : batch ? `批量导出 ${batch.length} 份 PDF` : '导出为图片'}
+          {busy ? '导出中…' : batch ? `批量导出 ${batch.length} 份 PDF` : '导出为图片'}
         </button>
         <span className="hint">仅渲染视口附近的页；导出范围{maxPages > 0 ? `最多 ${maxPages} 页` : '不限页数'}</span>
       </div>
+      {exportTask && <ProgressBar item={exportTask} style={{ marginTop: 10 }} />}
       {notice && <div className="notice info" style={{ marginTop: 10 }}><span>✓</span><div>{notice}</div></div>}
 
       </>}
