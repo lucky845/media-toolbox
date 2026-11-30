@@ -2,8 +2,9 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { DropZone } from '../../components/DropZone';
 import { ErrorBanner } from '../../components/ErrorBanner';
 import { LimitNotice } from '../../components/LimitNotice';
+import { ProgressBar } from '../../components/ProgressBar';
 import { getBackend } from '../../lib/backend';
-import { submitTask } from '../../store/queue';
+import { submitTask, useTaskProgress } from '../../store/queue';
 import { useCapabilities } from '../../store/capabilities';
 import { PdfPreview } from './PdfPreview';
 import { formatBytes, isToolError } from '../../lib/errors';
@@ -36,6 +37,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
   const [extracted, setExtracted] = useState<Uint8Array | null>(null);
   const extractedText = extracted ? new TextDecoder().decode(extracted) : '';
   const [outputStatus, setOutputStatus] = useState('');
+  const [pdfTask, setTaskId] = useTaskProgress();
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<ToolError | null>(null);
   const selectionVersion = useRef(0);
@@ -46,6 +48,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
   const onFiles = useCallback(async (refs: InputRef[], keepPassword = false) => {
     const version = ++selectionVersion.current;
     setRunAction(null);
+    setTaskId(null);
     setOrder([]);
     if (!keepPassword || refs.length === 0) setPassword('');
     setError(null);
@@ -71,7 +74,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
     } finally {
       if (version === selectionVersion.current) setProbing(false);
     }
-  }, []);
+  }, [setTaskId]);
 
   function moveFile(index: number, offset: number) {
     const ordered = [...files];
@@ -163,6 +166,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
   async function run() {
     if (action === 'render' || !first || cannotRun || !ranges) return;
     setRunAction(action);
+    setTaskId(null);
     setOutputStatus('');
     setBusy(true);
     setError(null);
@@ -216,7 +220,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
         setResult(`已处理 ${files.length - failures.length} / ${files.length} 份 PDF${failures.length ? `。${failures.join('；')}` : ''}`);
         return;
       }
-      const out = await submitTask(task);
+      const out = await submitTask(task, { onQueued: setTaskId });
       if (action === 'extractText') {
         const textBytes = out.text ? new TextEncoder().encode(out.text) : out.bytes;
         setExtracted(textBytes);
@@ -343,6 +347,9 @@ export function PdfPage({ action }: { action: PdfAction }) {
             </button>
             <span className="hint" id={runHintId} role="status">{cannotRun}</span>
           </div>
+        )}
+        {action !== 'render' && runAction === action && pdfTask && (
+          <ProgressBar item={pdfTask} style={{ marginTop: 12 }} />
         )}
         {action === 'render' && (
           <div className="notice info" style={{ marginTop: 14 }}>

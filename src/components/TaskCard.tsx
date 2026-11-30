@@ -38,7 +38,7 @@ export function TaskCard({ item, onRemove }: { item: QueueItem; onRemove: (item:
         <span className="mono" style={{ overflowWrap: 'anywhere' }}>{taskInputs(item.task).map((input) => input.name).join('、')}</span>
         <span className="hint">{TASK_LABELS[item.task.kind]} · {pending ? '待保存' : LABELS[item.status]}</span>
       </div>
-      {item.status === 'running' && <ProgressBar progress={item.progress} />}
+      {(item.status === 'running' || item.progressBeforeCompletion) && <ProgressBar item={item} />}
       {result && <p className="hint mono">{formatBytes(result.meta.inputBytes)} → {formatBytes(result.meta.outputBytes)}</p>}
       {outputs.map(({ name }, index) => {
         const state = item.outputSaveStates?.[index];

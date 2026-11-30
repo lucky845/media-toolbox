@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { create } from 'zustand';
 import { getBackend } from '../lib/backend';
 import type { Backend, EncodeOptions, ImageParams, InputRef, Progress, RunOptions, TaskPayload, TaskResult, ToolError } from '../lib/backend/types';
@@ -8,13 +9,17 @@ export type TaskStatus = 'queued' | 'running' | 'succeeded' | 'failed' | 'cancel
 type SaveOutcome = Awaited<ReturnType<Backend['saveOutput']>>;
 type OutputSaveState = 'saving' | Exclude<SaveOutcome, 'cancelled'>;
 type Runner = (task: TaskPayload, options: RunOptions) => Promise<TaskResult>;
-type Observer = Partial<Pick<RunOptions, 'signal' | 'onProgress'>>;
+type Observer = Partial<Pick<RunOptions, 'signal' | 'onProgress'>> & {
+  onQueued?: (id: string) => void;
+};
 
 export interface QueueItem {
   id: string;
   task: TaskPayload;
   status: TaskStatus;
   progress: Progress | null;
+  progressEstimated: boolean;
+  progressBeforeCompletion?: Progress;
   result?: TaskResult;
   outputBytes?: Uint8Array;
   outputName?: string;
@@ -45,6 +50,7 @@ interface Job {
   reject?: (error: ToolError) => void;
   detach?: () => void;
   controller?: AbortController;
+  progressTimer?: ReturnType<typeof setInterval>;
 }
 
 export const TASK_LABELS: Record<TaskPayload['kind'], string> = {
@@ -97,6 +103,8 @@ export function canClearItem(item: QueueItem): boolean {
 }
 
 const cancelled: ToolError = { code: 'CANCELLED', message: '任务已取消', retryable: true, desktopHint: false };
+const ESTIMATE_LIMIT = 90;
+const ESTIMATE_DURATION_MS = 12_000;
 
 function storedConcurrency(): number {
   try {
@@ -116,20 +124,35 @@ export const useQueue = create<QueueState>((set, get) => {
     set((state) => ({ items: state.items.map((item) => item.id === id ? { ...item, ...changes } : item) }));
   }
 
+  function stopEstimate(job: Job) {
+    clearInterval(job.progressTimer);
+    job.progressTimer = undefined;
+  }
+
   function finish(item: QueueItem, outcome: 'succeeded' | 'failed' | 'cancelled', result?: TaskResult, error?: ToolError) {
     const job = jobs.get(item.id);
     if (!job) return;
+    stopEstimate(job);
+    const current = get().items.find((entry) => entry.id === item.id) ?? item;
+    const completedProgress = outcome === 'succeeded'
+      ? { done: 100, total: 100, phase: 'finalizing' as const, unit: 'percent' as const }
+      : null;
     // Release the slot and detach page callbacks before publishing the terminal state.
     job.detach?.();
     if (outcome === 'succeeded' || !supportsRetry(item.task) || (outcome === 'failed' && error?.retryable !== true)) jobs.delete(item.id);
     else jobs.set(item.id, { runner: job.runner });
     update(item.id, {
       status: outcome,
+      progressBeforeCompletion: completedProgress ? current.progress ?? undefined : undefined,
+      ...(completedProgress ? { progress: completedProgress } : {}),
       result,
       outputBytes: result?.bytes,
       outputName: result?.outputName,
       error: outcome === 'failed' ? error : undefined,
     });
+    if (completedProgress) {
+      setTimeout(() => update(item.id, { progressBeforeCompletion: undefined }), 400);
+    }
     void recordTask({
       id: item.id,
       createdAt: Date.now(),
@@ -151,14 +174,33 @@ export const useQueue = create<QueueState>((set, get) => {
     const job = jobs.get(item.id)!;
     const controller = new AbortController();
     job.controller = controller;
-    update(item.id, { status: 'running' });
+    const startedAt = performance.now();
+    let progress: Progress = { done: 0, total: 100, phase: 'decoding', unit: 'percent' };
+    update(item.id, { status: 'running', progress, progressEstimated: true });
+    job.progressTimer = setInterval(() => {
+      if (controller.signal.aborted || jobs.get(item.id) !== job) return;
+      const elapsed = Math.min(1, (performance.now() - startedAt) / ESTIMATE_DURATION_MS);
+      const done = Math.floor(ESTIMATE_LIMIT * (1 - (1 - elapsed) ** 2));
+      if (done !== progress.done) {
+        progress = { ...progress, done };
+        update(item.id, { progress });
+      }
+      if (elapsed === 1) stopEstimate(job);
+    }, 150);
     const options: RunOptions = {
       taskId: `${item.id}-${item.attempt}`,
       signal: controller.signal,
-      onProgress: (progress) => {
+      onProgress: (reported) => {
         if (controller.signal.aborted || jobs.get(item.id) !== job) return;
-        update(item.id, { progress });
-        job.observer?.onProgress?.(progress);
+        if (reported.done > 0 && reported.done < reported.total) {
+          stopEstimate(job);
+          progress = reported;
+          update(item.id, { progress, progressEstimated: false });
+        } else if (reported.phase !== progress.phase) {
+          progress = { ...progress, phase: reported.phase };
+          update(item.id, { progress });
+        }
+        job.observer?.onProgress?.(reported);
       },
     };
     try {
@@ -200,7 +242,7 @@ export const useQueue = create<QueueState>((set, get) => {
       job.runner = async (_, options) => (await getBackend()).run({ ...publicTask, password }, options);
       task = publicTask;
     }
-    const item: QueueItem = { id, task, status: 'queued', progress: null, attempt: 0 };
+    const item: QueueItem = { id, task, status: 'queued', progress: null, progressEstimated: false, attempt: 0 };
     const signal = job.observer?.signal;
     const abort = () => get().cancel(id);
     if (signal) {
@@ -209,6 +251,7 @@ export const useQueue = create<QueueState>((set, get) => {
     }
     jobs.set(id, job);
     set((state) => ({ items: [...state.items, item] }));
+    job.observer?.onQueued?.(id);
     if (signal?.aborted) abort();
     else pump();
     return id;
@@ -225,13 +268,22 @@ export const useQueue = create<QueueState>((set, get) => {
     cancel: (id) => {
       const item = get().items.find((entry) => entry.id === id);
       if (item?.status === 'queued') finish(item, 'cancelled', undefined, cancelled);
-      if (item?.status === 'running') jobs.get(id)?.controller?.abort();
+      if (item?.status === 'running') {
+        const job = jobs.get(id);
+        if (job) {
+          stopEstimate(job);
+          job.controller?.abort();
+        }
+      }
     },
     retry: (id) => {
       const item = get().items.find((entry) => entry.id === id);
       if (!item || !canRetryItem(item) || item.attempt >= 3) return;
       jobs.set(id, { runner: jobs.get(id)?.runner });
-      update(id, { status: 'queued', attempt: item.attempt + 1, progress: null, error: undefined });
+      update(id, {
+        status: 'queued', attempt: item.attempt + 1, progress: null,
+        progressEstimated: false, progressBeforeCompletion: undefined, error: undefined,
+      });
       pump();
     },
     saveOutput: async (id, index) => {
@@ -283,3 +335,9 @@ export const useQueue = create<QueueState>((set, get) => {
 });
 
 export const submitTask: QueueState['submit'] = (...args) => useQueue.getState().submit(...args);
+
+export function useTaskProgress() {
+  const [id, setId] = useState<string | null>(null);
+  const item = useQueue((state) => id ? state.items.find((entry) => entry.id === id) : undefined);
+  return [item, setId] as const;
+}
