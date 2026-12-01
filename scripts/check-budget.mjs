@@ -5,7 +5,7 @@
 
 import { readdir, stat } from 'node:fs/promises';
 import { join, resolve, extname } from 'node:path';
-import { gzipSync } from 'node:zlib';
+import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 
 const repo = resolve(import.meta.dirname, '..');
@@ -19,7 +19,9 @@ const LIMITS = {
   distTotal: { warn: 20 * MB, fail: 60 * MB },
   entryJs: { warn: 300 * KB, fail: 600 * KB }, // gzip 后
   anyChunkJs: { warn: 400 * KB, fail: 800 * KB }, // gzip 后
-  wasmBrotli: { warn: 1.6 * MB, fail: 2.4 * MB }, // 未压缩
+  // wasm 阈值按包区分，均为 Brotli 压缩后大小（见 docs/BUDGET.md §4）
+  wasmImage: { warn: 1.6 * MB, fail: 2.2 * MB },
+  wasmDoc: { warn: 0.7 * MB, fail: 1.0 * MB },
   css: { warn: 60 * KB, fail: 120 * KB },
 };
 
@@ -42,9 +44,10 @@ for await (const f of walk(dist)) {
 const fails = [];
 const warns = [];
 
-function check(name, value, limit) {
-  if (value > limit.fail) fails.push(`${name}: ${(value / KB).toFixed(1)} KB > 上限 ${(limit.fail / KB).toFixed(0)} KB`);
-  else if (value > limit.warn) warns.push(`${name}: ${(value / KB).toFixed(1)} KB > 预警 ${(limit.warn / KB).toFixed(0)} KB`);
+function check(name, value, limit, format = {}) {
+  const show = format.warn ?? ((v) => `${(v / KB).toFixed(1)} KB`);
+  if (value > limit.fail) fails.push(`${name}: ${show(value)} > 上限 ${show(limit.fail)}`);
+  else if (value > limit.warn) warns.push(`${name}: ${show(value)} > 预警 ${show(limit.warn)}`);
 }
 
 // ---- 总量 ----
@@ -62,9 +65,18 @@ for (const f of files.filter((f) => extname(f.path) === '.js')) {
 }
 
 // ---- wasm ----
+// 阈值以 Brotli 传输体积衡量：原始大小不是用户实际下载量，
+// 用原始字节比较会与 docs/BUDGET.md 的 `br` 口径错配。
 const wasmFiles = files.filter((f) => f.path.endsWith('.wasm'));
 for (const f of wasmFiles) {
-  check(`wasm ${f.rel}`, f.size, LIMITS.wasmBrotli);
+  const raw = await readFile(f.path);
+  const br = brotliCompressSync(raw, {
+    params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
+  }).length;
+  const limit = /core_doc/i.test(f.rel) ? LIMITS.wasmDoc : LIMITS.wasmImage;
+  check(`wasm ${f.rel}`, br, limit, {
+    warn: (v) => `${(v / KB).toFixed(1)} KB br`,
+  });
 }
 
 // ---- CSS ----

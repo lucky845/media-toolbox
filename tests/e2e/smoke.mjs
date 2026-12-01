@@ -59,7 +59,8 @@ const result = {
   helpHead: helpText.replace(/\n+/g, ' | ').slice(0, 260),
   consoleErrors,
   external,
-  pass: consoleErrors.length === 0 && external.length === 0 && /完成/.test(taskText),
+  // v0.2.5 起成功任务在保存前显示「待保存」，不再直接显示「完成」。
+  pass: consoleErrors.length === 0 && external.length === 0 && /完成|待保存/.test(taskText),
 };
 
 console.log(JSON.stringify(result, null, 2));

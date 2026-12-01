@@ -128,7 +128,7 @@ async function parseMp4(file: File, signal?: AbortSignal): Promise<ParsedMp4> {
 }
 
 /** MP4Box 同步处理完整缓冲区，在 appendBuffer/flush 期间分批交付压缩样本。 */
-function extractSamples(parsed: ParsedMp4, keepAudio: boolean): Demuxed {
+function extractSamples(parsed: ParsedMp4, keepAudio: boolean, warn: (m: string) => void): Demuxed {
   const { buffer, video } = parsed;
   const audio = keepAudio ? parsed.audio : undefined;
   const videoSamples: RawSample[] = [];
@@ -169,8 +169,14 @@ function extractSamples(parsed: ParsedMp4, keepAudio: boolean): Demuxed {
   if (!videoSamples.length) {
     throw toolError('DECODE_FAILED', '视频轨为空', 'MP4 中没有可提取的视频样本。', true);
   }
-  if (videoSamples.length < video.nb_samples || (audio && audioSamples.length < audio.nb_samples)) {
-    throw toolError('DECODE_FAILED', '视频样本提取失败', '文件缺少轨道声明的媒体样本。', true);
+  // 容器里的 nb_samples 由写入方填写，实测并不总是与实际可读样本一致。
+  // 只要取到了样本就继续，用量差异记一条警告，避免把可用文件误判为损坏。
+  const missingVideo = video.nb_samples - videoSamples.length;
+  const missingAudio = audio ? audio.nb_samples - audioSamples.length : 0;
+  if (missingVideo > 0 || missingAudio > 0) {
+    warn(
+      `容器声明的样本数与实际读取不一致（视频缺 ${Math.max(0, missingVideo)}，音频缺 ${Math.max(0, missingAudio)}），按已读取的样本继续。`,
+    );
   }
   return { videoDescription: avcDescription(extractor, video.id, buffer), videoSamples, audioSamples };
 }
@@ -379,7 +385,9 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
 
   opts.onProgress({ done: 0, total: 1, phase: 'decoding', unit: 'frames' });
   signal.throwIfAborted();
-  const extracted = extractSamples(decoded, keepAudio);
+  const extracted = extractSamples(decoded, keepAudio, (message) => {
+    opts.onLog?.({ level: 'warn', message, at: Date.now() });
+  });
 
   let decoder: VideoDecoder | undefined;
   let encoder: VideoEncoder | undefined;
@@ -443,18 +451,24 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
     }
   };
 
+  // Progress is measured in source samples, not decoded frames: dropping frames
+  // for a lower target fps must not make the bar reach 100% early.
+  const reportProgress = () => {
+    opts.onProgress({
+      done: Math.min(processedCount, extracted.videoSamples.length),
+      total: extracted.videoSamples.length,
+      phase: 'encoding',
+      unit: 'frames',
+    });
+  };
+
   const drainFrames = async () => {
     while (frames.length && !failure) {
       if (encoder!.encodeQueueSize >= queueLimit) {
         await sleep0();
       } else {
         encodeFrame(frames.shift()!);
-        opts.onProgress({
-          done: ++processedCount,
-          total: extracted.videoSamples.length,
-          phase: 'encoding',
-          unit: 'frames',
-        });
+        reportProgress();
       }
     }
   };
@@ -499,6 +513,7 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
         duration,
         data: s.data,
       }));
+      processedCount = i + 1;
     }
     const flush = async (codec: VideoDecoder | VideoEncoder) => {
       try { await codec.flush(); } catch (error) { fail(error); }
