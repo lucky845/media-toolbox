@@ -125,15 +125,12 @@
 
 ---
 
-## 7. 基准待办（Phase 1/3/6 各一批）
+## 7. 基准与归属调整
 
-| # | 用例 | 对手 | 记录项 | 结论影响 |
-|---|---|---|---|---|
-| B1 | 20 MP JPEG → resize 50% lanczos3 | Rust/wasm vs TS（`OffscreenCanvas` 的 `drawImage` 缩放） | 耗时、峰值内存、输出 SSIM | 若 TS 更快且质量相当 → 预览路径用 TS，导出路径仍 Rust（导出要字节一致） |
-| B2 | WebP 有损 q=75 | Rust vs `canvas.toBlob` | 耗时、字节数、SSIM | 决定 §1.1 |
-| B3 | PNG 无损优化 5 MB | wasm+oxipng vs native+oxipng | 耗时、输出字节数（**必须相等**） | 若耗时 > 8×，wasm 侧默认关闭 `png_optimize` |
-| B4 | AVIF 编码 12 MP | ravif/wasm vs ravif/native | 耗时、体积、br 体积增量 | 决定 Web 是否开 `avif` feature |
-| B5 | PDF 合并 100 页 | lopdf(Rust) vs pdf-lib(TS) | 耗时、成功率、输出可被 pdf.js 打开 | 决定 §3 的争议点 |
-| B6 | 视频 60s 1080p H.264 → 720p | WebCodecs vs ffmpeg.wasm（单线程） | 耗时、输出质量、峰值内存 | 验证 §6 的路线结论 |
+归属表的调整以**实测**为依据，不凭直觉改。新增或改动热点逻辑时：
 
-每项结果写进 `docs/benchmarks.md`，格式固定：`用例 / 环境（机型+浏览器版本+wasm 构建配置）/ 3 次原始数据 / 中位数 / 结论 / 是否改变归属表`。
+1. 跑 `node scripts/benchmark.mjs`，结果写入 [`benchmark-results.json`](benchmark-results.json)。
+2. 在 [`benchmarks.md`](benchmarks.md) 记录：用例 / 环境（机型 + 浏览器版本 + wasm 构建配置）/
+   3 次原始数据 / 中位数 / 结论 / 是否改变归属表。
+
+只在基准显示「跨语言调用开销低于收益」时才把逻辑从 Rust 移回 TS；反之亦然。

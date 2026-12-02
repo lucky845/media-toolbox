@@ -217,7 +217,7 @@ src/
 ├── components/   # 通用组件
 └── store/        # Zustand：queue / settings / capabilities
 scripts/         # 构建、闸门、一致性验证、基准
-docs/            # 架构、契约、归属、预算、CI、兼容性、计划、报告
+docs/            # 架构、契约、归属、预算、CI、兼容性；archive/ 存阶段性记录
 .github/workflows/  # ci / deploy-pages / release-desktop
 ```
 

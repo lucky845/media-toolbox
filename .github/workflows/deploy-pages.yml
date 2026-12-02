@@ -3,8 +3,19 @@ name: deploy-pages
 on:
   push:
     branches: [main]
+    # 网页端只在产物相关文件变化时重新部署；纯文档改动不必重建站点。
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.editorconfig'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.editorconfig'
   workflow_dispatch:
 
 permissions:

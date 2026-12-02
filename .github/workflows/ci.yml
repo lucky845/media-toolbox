@@ -3,7 +3,15 @@ name: ci
 on:
   push:
     branches: [main]
+    # 纯文档改动不跑构建：GitHub 免费额度按分钟计费，改 README / docs / CHANGELOG
+    # 时没必要消耗 CI 分钟。注意 docs/ 下的 json 是构建产物，不在忽略范围内。
+    paths-ignore: &doc-only-paths
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
+      - '.editorconfig'
   pull_request:
+    paths-ignore: *doc-only-paths
   workflow_dispatch:
 
 permissions:
