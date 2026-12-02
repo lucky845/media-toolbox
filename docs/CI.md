@@ -83,5 +83,3 @@ GitHub Actions 对公共仓库免费，主要成本是**构建时长**而非金�
 | `wasm-bindgen` 版本报错 | 本地装 `cargo install wasm-bindgen-cli --version <Cargo.lock 里的版本>` |
 | 本机 wasm 构建报 `can't find crate for std` | 本机 rustc 缺 wasm32 target。用带该 target 的工具链（如 rustup 的 stable）构建 |
 | Pages 部署成功但页面仍旧 | 多为 Service Worker 缓存；刷新或注销 SW 后重试 |
-
-<!-- 触发规则验证：本行仅修改文档 -->
