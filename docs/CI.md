@@ -69,11 +69,32 @@ CI 里跑的闸门，本地可单独执行：
 
 | 缓存 | 键 | 效果 |
 |---|---|---|
-| Rust 编译产物 | 由 `Swatinem/rust-cache` 按 target 维护 | 显著缩短三平台构建时间 |
-| pnpm / npm 依赖 | lockfile 哈希 | 依赖未变时跳过安装 |
+| Rust 编译产物 | `Swatinem/rust-cache` 按 target 维护 | 显著缩短三平台构建时间 |
+| npm 依赖 | lockfile 哈希（`setup-node` 的 `cache: npm`） | 依赖未变时跳过下载 |
+| `wasm-bindgen` 二进制 | `wasm-bindgen-<os>-<arch>-<version>` | 命中即秒级；未命中下载预编译包约 45 秒 |
 
-GitHub Actions 对公共仓库免费，主要成本是**构建时长**而非金额。三平台 Release
-构建约 6–7 分钟，属正常范围。
+**`wasm-bindgen` 用预编译二进制，不用 `cargo install`。** 后者每次从源码编译，
+耗时 2–4 分钟；预编译包带官方 sha256，下载后校验再解压。这套逻辑封装在
+`.github/actions/setup-wasm-bindgen`，`ci.yml` 与 `deploy-pages.yml` 共用，
+版本仍以 `Cargo.lock` 为唯一来源。
+
+**`binaryen` 是显式 devDependency**（`package.json` 里锁定 `123.0.0`），
+由 `npm ci` 一并安装并被 npm 缓存覆盖。早期工作流里用 `npm i -D binaryen@^123`
+临时安装，每次都会改动 lockfile 并重新下载。
+
+GitHub Actions 对公共仓库免费，但**私有额度按分钟计**。当前实测：`ci` 约 2 分钟、
+`deploy-pages` 约 2 分钟、`release-desktop` 约 6–11 分钟（三平台并行）。
+
+### 触发分层
+
+| 工作流 | 触发条件 | 说明 |
+|---|---|---|
+| `ci.yml` | push / PR，忽略纯文档改动 | 质量闸门跟随每次代码提交 |
+| `deploy-pages.yml` | 仅产物相关路径变化 | 白名单见工作流 `paths` |
+| `release-desktop.yml` | 仅 `v*.*.*` tag | 发版才构建安装包 |
+
+`deploy-pages` 用**白名单**而非忽略清单：站点只由 `src/`、`public/`、构建配置与
+`crates/{core,ports,wasm}` 决定，其余改动不该重新部署。
 
 ## 6. 常见故障
 

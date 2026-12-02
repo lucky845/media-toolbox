@@ -1,0 +1,83 @@
+name: setup wasm-bindgen
+description: >
+  Install the wasm-bindgen CLI at the exact version pinned in Cargo.lock.
+
+  Uses the prebuilt release binary instead of `cargo install`, which would
+  recompile from source on every run (2-4 minutes). The unpacked binary is
+  cached under the resolved version, so a hit costs seconds.
+
+inputs:
+  version:
+    description: wasm-bindgen version; resolved from Cargo.lock when empty
+    required: false
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - name: resolve version
+      id: version
+      shell: bash
+      run: |
+        set -euo pipefail
+        if [ -n "${{ inputs.version }}" ]; then
+          VERSION="${{ inputs.version }}"
+        else
+          # Cargo.lock 是版本的唯一来源，避免与 crate 依赖漂移。
+          VERSION=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock \
+            | grep version | head -1 | sed 's/.*"\(.*\)"/\1/')
+        fi
+        if [ -z "$VERSION" ]; then
+          echo "无法从 Cargo.lock 解析 wasm-bindgen 版本" >&2
+          exit 1
+        fi
+        echo "resolved wasm-bindgen $VERSION"
+        echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+    - name: cache wasm-bindgen binary
+      id: cache
+      uses: actions/cache@v4
+      with:
+        path: ~/.local/wasm-bindgen
+        key: wasm-bindgen-${{ runner.os }}-${{ runner.arch }}-${{ steps.version.outputs.version }}
+
+    - name: download prebuilt binary
+      if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        VERSION="${{ steps.version.outputs.version }}"
+        case "${{ runner.os }}-${{ runner.arch }}" in
+          Linux-X64)   TARGET=x86_64-unknown-linux-musl ;;
+          Linux-ARM64) TARGET=aarch64-unknown-linux-musl ;;
+          macOS-X64)   TARGET=x86_64-apple-darwin ;;
+          macOS-ARM64) TARGET=aarch64-apple-darwin ;;
+          *) echo "没有为 ${{ runner.os }}/${{ runner.arch }} 提供预编译二进制" >&2; exit 1 ;;
+        esac
+
+        BASE="https://github.com/wasm-bindgen/wasm-bindgen/releases/download/${VERSION}"
+        NAME="wasm-bindgen-${VERSION}-${TARGET}"
+        mkdir -p ~/.local/wasm-bindgen
+        cd ~/.local/wasm-bindgen
+
+        curl -sSL --retry 3 --max-time 180 -o "${NAME}.tar.gz" "${BASE}/${NAME}.tar.gz"
+        curl -sSL --retry 3 --max-time 60 -o "${NAME}.sha256" "${BASE}/${NAME}.tar.gz.sha256sum"
+
+        # 校验和防止下载到损坏或被替换的产物。
+        EXPECTED=$(awk '{print $1}' "${NAME}.sha256")
+        ACTUAL=$(shasum -a 256 "${NAME}.tar.gz" | awk '{print $1}')
+        if [ "$EXPECTED" != "$ACTUAL" ]; then
+          echo "sha256 校验失败：期望 $EXPECTED，实际 $ACTUAL" >&2
+          exit 1
+        fi
+
+        tar xzf "${NAME}.tar.gz"
+        mv "${NAME}/wasm-bindgen" ./
+        rm -rf "${NAME}" "${NAME}.tar.gz" "${NAME}.sha256"
+
+    - name: add to PATH
+      shell: bash
+      run: |
+        set -euo pipefail
+        echo "$HOME/.local/wasm-bindgen" >> "$GITHUB_PATH"
+        "$HOME/.local/wasm-bindgen/wasm-bindgen" --version

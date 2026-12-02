@@ -3,19 +3,26 @@ name: deploy-pages
 on:
   push:
     branches: [main]
-    # 网页端只在产物相关文件变化时重新部署；纯文档改动不必重建站点。
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
-      - '.gitignore'
-      - '.editorconfig'
+    # 用白名单而不是忽略清单：站点只由这些输入决定，其余改动（文档、
+    # 脚本、Rust 侧、CI 配置）都不该重新部署。
+    paths: &site-inputs
+      - 'src/**'
+      - 'public/**'
+      - 'index.html'
+      - 'vite.config.ts'
+      - 'tsconfig*.json'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'scripts/build-sw.mjs'
+      - 'scripts/copy-pdfjs.mjs'
+      - 'scripts/copy-wasm.mjs'
+      - 'crates/wasm/**'
+      - 'crates/core/**'
+      - 'crates/ports/**'
+      - '.github/workflows/deploy-pages.yml'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - '**.md'
-      - 'LICENSE'
-      - '.gitignore'
-      - '.editorconfig'
+    paths: *site-inputs
   workflow_dispatch:
 
 permissions:
@@ -45,15 +52,12 @@ jobs:
           cache: npm
 
       - name: install wasm-bindgen-cli
-        run: |
-          VERSION=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | head -1 | sed 's/.*"\(.*\)"/\1/')
-          cargo install wasm-bindgen-cli --version "$VERSION" --locked
+        uses: ./.github/actions/setup-wasm-bindgen
 
       - run: npm ci
 
       - name: build wasm
         run: |
-          npm i -D binaryen@^123
           node scripts/build-wasm.mjs --all --opt --require-opt
           node scripts/copy-wasm.mjs
 

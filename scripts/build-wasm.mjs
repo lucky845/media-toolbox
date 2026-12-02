@@ -220,4 +220,4 @@ await writeFile(
 );
 
 log(`\n已写入 ${sizeFile}`);
-log('提示：--opt 需要 binaryen（npm i -D binaryen）。CI 用 --opt --require-opt：缺 binaryen 就直接失败，不静默降级。');
+log('提示：--opt 需要 binaryen（已是 devDependency，npm ci 会装好）。CI 用 --opt --require-opt：缺 binaryen 就直接失败，不静默降级。');

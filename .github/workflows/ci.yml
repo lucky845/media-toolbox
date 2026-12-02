@@ -76,10 +76,7 @@ jobs:
           key: wasm-v1
 
       - name: install wasm-bindgen-cli（版本必须与 crate 依赖一致）
-        run: |
-          VERSION=$(grep -A1 'name = "wasm-bindgen"' Cargo.lock | grep version | head -1 | sed 's/.*"\(.*\)"/\1/')
-          echo "wasm-bindgen crate version: $VERSION"
-          cargo install wasm-bindgen-cli --version "$VERSION" --locked
+        uses: ./.github/actions/setup-wasm-bindgen
 
       - run: npm ci
 
@@ -89,7 +86,6 @@ jobs:
 
       - name: build wasm (含 wasm-opt，两个分包)
         run: |
-          npm i -D binaryen@^123
           # --opt --require-opt：wasm-opt 必须真的跑成功。
           # 历史问题：feature 参数不全导致 wasm-opt 恒退出 1 被 catch 吞掉，
           # 产物 optApplied=false 且多传约 9% 体积，而 CI 一路绿灯。
