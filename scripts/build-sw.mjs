@@ -73,5 +73,3 @@ code = injection + code;
 
 await writeFile(join(outdir, 'sw.js'), code, 'utf8');
 console.log(`✓ dist/sw.js 已生成（预缓存 ${extraAssets.length} 个 assets，含 worker chunk）`);
-
-// 缓存命中验证
