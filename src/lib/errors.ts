@@ -64,6 +64,12 @@ export function isToolError(e: unknown): e is ToolError {
 /** 桌面版 Release 链接（超限引导用） */
 export const DESKTOP_RELEASE_URL = 'https://github.com/lucky845/media-toolbox/releases/latest';
 
+/**
+ * 问题反馈入口：GitHub 新建 issue。
+ * 与 DESKTOP_RELEASE_URL 同理，是用户点击才发起的导航，不是运行期自动请求。
+ */
+export const FEEDBACK_URL = 'https://github.com/lucky845/media-toolbox/issues/new';
+
 export function formatBytes(n: number): string {
   if (!Number.isFinite(n) || n < 0) return '—';
   if (n < 1024) return `${n} B`;

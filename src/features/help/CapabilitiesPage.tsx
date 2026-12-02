@@ -1,7 +1,9 @@
+import { useState } from 'react';
 import { useCapabilities } from '../../store/capabilities';
 import { LimitNotice } from '../../components/LimitNotice';
 import type { Limits } from '../../lib/backend/types';
-import { DESKTOP_RELEASE_URL, formatBytes } from '../../lib/errors';
+import { DESKTOP_RELEASE_URL, FEEDBACK_URL, formatBytes } from '../../lib/errors';
+import { appVersion, buildDiagnostics, copyDiagnostics } from '../../lib/diagnostics';
 
 /**
  * 站内「能力与限制」页（规格 §15 的硬交付物）。
@@ -11,6 +13,20 @@ import { DESKTOP_RELEASE_URL, formatBytes } from '../../lib/errors';
  */
 export function CapabilitiesPage() {
   const { caps, limits, summary } = useCapabilities();
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'failed'>('idle');
+
+  const handleCopyDiagnostics = async () => {
+    const text = buildDiagnostics({
+      version: appVersion(),
+      caps,
+      limits,
+      summary,
+      userAgent: navigator.userAgent,
+      location: location.href,
+      capturedAt: new Date().toLocaleString(),
+    });
+    setCopyState(await copyDiagnostics(text) ? 'copied' : 'failed');
+  };
 
   return (
     <div className="col" style={{ gap: 16 }}>
@@ -68,6 +84,35 @@ export function CapabilitiesPage() {
           </dl>
         </div>
       )}
+
+      <div className="card">
+        <h2>问题反馈</h2>
+        <p className="hint">
+          遇到问题可以直接提 issue。先点下面的「复制诊断信息」，把环境信息贴进 issue，
+          排查会快很多。
+        </p>
+        <div className="col" style={{ gap: 10 }}>
+          <button
+            type="button"
+            onClick={() => void handleCopyDiagnostics()}
+            data-copy-state={copyState}
+          >
+            {copyState === 'copied' ? '已复制，去 issue 粘贴' : '复制诊断信息'}
+          </button>
+          {copyState === 'failed' && (
+            <p className="hint" role="status">
+              当前环境不允许复制，请手动选择文本：打开
+              <a href={FEEDBACK_URL} target="_blank" rel="noreferrer noopener">
+                新建 issue
+              </a>
+              ，把上方内容粘贴进去。
+            </p>
+          )}
+          <a href={FEEDBACK_URL} target="_blank" rel="noreferrer noopener">
+            在 GitHub 上新建 issue →
+          </a>
+        </div>
+      </div>
     </div>
   );
 }

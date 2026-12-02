@@ -14,6 +14,8 @@ const here = dirname(fileURLToPath(import.meta.url));
 function versionWasmPairs(): Plugin {
   const versions: Record<string, string> = {};
   const assets = new Map<string, Buffer>();
+  // 应用版本来自 package.json，只读一次。
+  const pkgVersion = JSON.parse(readFileSync(resolve(here, 'package.json'), 'utf8')).version;
   return {
     name: 'version-wasm-pairs',
     apply: 'build' as const,
@@ -30,7 +32,13 @@ function versionWasmPairs(): Plugin {
         versions[kind] = version;
         names.forEach((name, i) => assets.set(`wasm/${version}/${name}`, contents[i]!));
       }
-      return { define: { __MT_WASM_VERSIONS__: JSON.stringify(versions) } };
+      return {
+        define: {
+          __MT_WASM_VERSIONS__: JSON.stringify(versions),
+          // 应用版本号：诊断信息里要能一眼看出用户跑的是哪个版本。
+          __MT_APP_VERSION__: JSON.stringify(pkgVersion),
+        },
+      };
     },
     generateBundle() {
       for (const [fileName, source] of assets) this.emitFile({ type: 'asset', fileName, source });
