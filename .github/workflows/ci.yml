@@ -119,6 +119,20 @@ jobs:
       - name: 体积预算
         run: node scripts/check-budget.mjs
 
+      # 真实浏览器端到端：构建期产物（含 worker + wasm + SW）就绪后才能跑。
+      # 缓存 Playwright 浏览器，避免每次从零下载 ~150MB（GitHub 免费额度按分钟计费）。
+      - name: 缓存 Playwright 浏览器
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+
+      - name: 安装 Playwright Chromium（含系统依赖）
+        run: npx playwright install --with-deps chromium
+
+      - name: 端到端测试（真实 Chromium，全部 11 个脚本）
+        run: npm run test:e2e
+
       - name: 上传体积报告
         uses: actions/upload-artifact@v4
         with:

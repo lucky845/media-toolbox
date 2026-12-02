@@ -14,6 +14,7 @@
     "smoke:video": "node scripts/smoke-video-transcode.mjs",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "test:e2e": "node scripts/run-e2e.mjs",
     "test:watch": "vitest",
     "wasm": "node scripts/build-wasm.mjs --all && node scripts/copy-wasm.mjs",
     "wasm:opt": "node scripts/build-wasm.mjs --opt",
