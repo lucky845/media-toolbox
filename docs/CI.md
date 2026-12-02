@@ -82,7 +82,7 @@ CI 里跑的闸门，本地可单独执行：
 由 `npm ci` 一并安装并被 npm 缓存覆盖。早期工作流里用 `npm i -D binaryen@^123`
 临时安装，每次都会改动 lockfile 并重新下载。
 
-GitHub Actions 对公共仓库免费，但**私有额度按分钟计**。当前实测：`ci` 约 2 分钟、
+GitHub Actions 对公共仓库免费（公开仓库不计分钟），但**私有仓库按分钟计**。当前实测：`ci` 约 2 分钟、
 `deploy-pages` 约 2 分钟、`release-desktop` 约 6–11 分钟（三平台并行）。
 
 ### 触发分层
