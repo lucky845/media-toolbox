@@ -2243,7 +2243,7 @@ dependencies = [
 
 [[package]]
 name = "media-toolbox-desktop"
-version = "0.2.8"
+version = "0.2.9"
 dependencies = [
  "media-core",
  "media-native",
