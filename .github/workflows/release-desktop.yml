@@ -48,10 +48,53 @@ jobs:
         if: matrix.os == 'macos-latest'
         run: brew install nasm pkg-config
 
+      # macOS 没有官方 LGPL 构建，sidecar 需在 runner 上从源码编译（libvpx + FFmpeg），
+      # 实测约 5 分钟。版本固定（FFmpeg n7.1 / libvpx v1.17.0），编译结果可完全复用。
+      # key 绑定目标平台、这两个版本与构建脚本本身：任一变化即自动重编，不会误用旧产物。
+      - name: 缓存 macOS sidecar（FFmpeg/libvpx 编译产物）
+        id: sidecar-cache
+        if: matrix.os == 'macos-latest'
+        uses: actions/cache@v4
+        with:
+          path: src-tauri/sidecar
+          key: sidecar-${{ matrix.target }}-ffmpeg-n7.1-libvpx-v1.17.0-${{ hashFiles('scripts/fetch-sidecars.mjs') }}
+
       - run: npm ci
 
       - name: 准备并检查 sidecar（FFmpeg/ffprobe）
-        run: node scripts/fetch-sidecars.mjs --target ${{ matrix.target }}
+        # 命中缓存时跳过源码编译，但仍必须逐项核验产物完整性：
+        # 缓存可能来自旧 runner 镜像，或只存了部分文件（缺许可证目录时 tauri 打包会失败）。
+        # --check 只校验 ffmpeg 的许可证 configure 行，缺文件会 exit 0，所以这里额外查文件。
+        run: |
+          use_cache=0
+          if [ "${{ steps.sidecar-cache.outputs.cache-hit }}" = "true" ]; then
+            echo "命中 sidecar 缓存，校验产物完整性"
+            use_cache=1
+            for required in \
+              "src-tauri/sidecar/ffmpeg-${{ matrix.target }}" \
+              "src-tauri/sidecar/ffprobe-${{ matrix.target }}" \
+              "src-tauri/sidecar/THIRD_PARTY_LICENSES/THIRD_PARTY_NOTICES.md"; do
+              if [ ! -f "$required" ]; then
+                echo "缓存不完整，缺少 $required"
+                use_cache=0
+              fi
+            done
+            # --check 只校验 ffmpeg 的许可证 configure 行；失败同样视为缓存不可用。
+            if [ "$use_cache" = "1" ] && ! node scripts/fetch-sidecars.mjs --target ${{ matrix.target }} --check; then
+              echo "缓存产物未通过许可证核验"
+              use_cache=0
+            fi
+          fi
+
+          if [ "$use_cache" = "0" ]; then
+            # 清掉可能残缺的缓存内容，避免与重新编译的产物混在一起。
+            rm -rf src-tauri/sidecar
+            echo "源码编译 sidecar（JOBS 取 runner 核数）"
+            JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc || echo 4) \
+              node scripts/fetch-sidecars.mjs --target ${{ matrix.target }}
+          else
+            echo "复用缓存的 sidecar，跳过编译"
+          fi
 
       - name: 生成 release 用合并配置（base + sidecar externalBin）
         shell: bash

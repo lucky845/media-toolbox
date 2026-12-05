@@ -20,7 +20,9 @@ import { createReadStream } from 'node:fs';
 const repo = resolve(import.meta.dirname, '..');
 const sidecarDir = join(repo, 'src-tauri/sidecar');
 const args = process.argv.slice(2);
-const target = args[args.indexOf('--target') + 1] ?? '';
+// indexOf 未命中时返回 -1，直接 +1 会取到 args[0]（例如 --check 本身），需显式判空。
+const targetIndex = args.indexOf('--target');
+const target = targetIndex >= 0 ? (args[targetIndex + 1] ?? '') : '';
 const checkOnly = args.includes('--check');
 
 const log = (...a) => console.error(...a);
@@ -91,6 +93,37 @@ function verifyLicense(bin) {
   return { ok: true, configureLine, version: out.split('\n')[0] };
 }
 
+/**
+ * 核验 macOS 产物的动态依赖与最低系统版本（otool）。
+ *
+ * 抽成函数是为了让 `--check`（缓存命中路径）也能复用：缓存条目可能来自
+ * 旧 runner 镜像，若当时 Homebrew 路径被写进产物，复用会带着第三方动态库发版。
+ * 非 macOS 上 otool 不存在，直接返回 ok，避免影响 win/linux 的下载路径。
+ */
+function verifyMacLinkage(bin, deploymentTarget) {
+  if (process.platform !== 'darwin') return { ok: true, reason: '非 macOS，跳过 otool 核验' };
+  let linkage = '';
+  let loadCommands = '';
+  try {
+    linkage = execFileSync('otool', ['-L', bin], { encoding: 'utf8' });
+    loadCommands = execFileSync('otool', ['-l', bin], { encoding: 'utf8' });
+  } catch (e) {
+    return { ok: false, reason: `无法执行 otool ${bin}: ${e.message}` };
+  }
+  const nonSystemDeps = linkage.split('\n').slice(1).filter((line) =>
+    line.trim() && !line.trim().startsWith('/System/Library/') && !line.trim().startsWith('/usr/lib/'),
+  );
+  if (nonSystemDeps.length > 0) {
+    return { ok: false, reason: `含非系统动态依赖：\n${nonSystemDeps.join('\n')}` };
+  }
+  const minVersions = loadCommands
+    .split('\n').filter((line) => line.includes('minos ')).map((line) => line.trim().split(/\s+/).at(-1));
+  if (minVersions.some((version) => Number.parseFloat(version) > Number.parseFloat(deploymentTarget))) {
+    return { ok: false, reason: `最低系统版本超过 ${deploymentTarget}：${minVersions.join(', ')}` };
+  }
+  return { ok: true, reason: '无 Homebrew/第三方动态库依赖，且最低系统版本达标' };
+}
+
 async function prepareMacLicenseBundle(ffmpegSourceDir, vpxSourceDir) {
   const licenseDir = join(sidecarDir, 'THIRD_PARTY_LICENSES');
   await mkdir(licenseDir, { recursive: true });
@@ -106,9 +139,13 @@ async function main() {
 
   // ---- 只校验模式 ----
   if (checkOnly) {
-    const files = (await readdir(sidecarDir)).filter((f) => f.startsWith('ffmpeg') || f.startsWith('ffprobe'));
+    // 只校验当前 target 的产物：sidecar/ 下可能同时躺着其他平台的二进制，
+    // 在本机执行它们会 ENOEXEC，导致跨平台缓存命中时误判为「校验失败」。
+    const suffix = target ? `-${target}` : '';
+    const files = (await readdir(sidecarDir))
+      .filter((f) => (f.startsWith('ffmpeg') || f.startsWith('ffprobe')) && (!target || f.endsWith(suffix)));
     if (files.length === 0) {
-      log('sidecar/ 目录为空。桌面版可以构建（图片/PDF 可用），但视频模块会提示「组件缺失」。');
+      log(`sidecar/ 里没有 ${target || '任何'} 平台的产物。桌面版可以构建（图片/PDF 可用），但视频模块会提示「组件缺失」。`);
       process.exit(0);
     }
     let ok = true;
@@ -121,7 +158,12 @@ async function main() {
       if (!v.ok) {
         log(`    ${v.reason}`);
         ok = false;
+        continue;
       }
+      // 缓存命中时同样核验动态依赖与最低系统版本：缓存可能来自旧 runner 镜像。
+      const link = verifyMacLinkage(full, '11.0');
+      log(`${link.ok ? '✓' : '✗'} ${f}: ${link.reason}`);
+      if (!link.ok) ok = false;
     }
     process.exit(ok ? 0 : 1);
   }
@@ -221,19 +263,9 @@ async function main() {
         log(v.reason);
         process.exit(1);
       }
-      const linkage = execFileSync('otool', ['-L', dest], { encoding: 'utf8' });
-      const nonSystemDeps = linkage.split('\n').slice(1).filter((line) =>
-        line.trim() && !line.trim().startsWith('/System/Library/') && !line.trim().startsWith('/usr/lib/'),
-      );
-      if (nonSystemDeps.length > 0) {
-        log(`✗ ${name}-${target} 含非系统动态依赖：\n${nonSystemDeps.join('\n')}`);
-        process.exit(1);
-      }
-      log(`✓ ${name}-${target} 无 Homebrew/第三方动态库依赖`);
-      const minVersions = execFileSync('otool', ['-l', dest], { encoding: 'utf8' })
-        .split('\n').filter((line) => line.includes('minos ')).map((line) => line.trim().split(/\s+/).at(-1));
-      if (minVersions.some((version) => Number.parseFloat(version) > Number.parseFloat(deploymentTarget))) {
-        log(`✗ ${name}-${target} 的最低系统版本超过 ${deploymentTarget}：${minVersions.join(', ')}`);
+      const link = verifyMacLinkage(dest, deploymentTarget);
+      log(`${link.ok ? '✓' : '✗'} ${name}-${target}: ${link.reason}`);
+      if (!link.ok) {
         process.exit(1);
       }
     }
