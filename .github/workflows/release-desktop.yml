@@ -6,138 +6,19 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  build:
-    if: startsWith(github.ref, 'refs/tags/v')
-    name: ${{ matrix.label }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: macos-latest, target: aarch64-apple-darwin, label: macos-arm64, asset_pattern: "MediaToolbox-[version]-macos-arm64[ext]" }
-          - { os: windows-latest, target: x86_64-pc-windows-msvc, label: windows-x64, asset_pattern: "MediaToolbox-[version]-win-x64[ext]" }
-          - { os: ubuntu-22.04, target: x86_64-unknown-linux-gnu, label: linux-x64, asset_pattern: "MediaToolbox-[version]-linux-x64[ext]" }
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
+  verify:
+    if: github.event_name == 'workflow_dispatch' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    uses: ./.github/workflows/build-desktop.yml
+    with:
+      publish: false
 
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: ${{ matrix.target }}
-
-      # 此前无 key，rust-cache 默认把 job id 与环境哈希拼进 key，每次发版都得到
-      # 「No cache found.」——三平台各自重新下载 300+ crate 并全量编译（实测
-      # tauri-action 占 Windows 443s / macOS 384s / Linux 237s）。
-      #
-      # key 组成（rust-cache v2 src/config.ts）：v0-rust-<key>[-<job>]-<OS>-<arch>[-<envHash>][-<lockHash>]
-      # 关掉两个开关后只剩 v0-rust-release-<target>-<OS>-<arch>，跨发版稳定可复用。
-      #
-      # 安全性：rust-cache 用不含 lockfile 哈希的 restoreKey 作回退，恢复到旧缓存后会
-      # 先清空 target 再编译（src/restore.ts），依赖变化不会误用旧产物。
-      # 注意 rust-cache@v2 没有 restore-keys 输入（它自己管回退），不要加。
-      - uses: Swatinem/rust-cache@v2
-        with:
-          key: release-${{ matrix.target }}
-          add-job-id-key: false
-          add-rust-environment-hash-key: false
-
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-          cache: npm
-
-      - name: Linux 系统依赖（WebKitGTK 4.1 + 打包工具）
-        if: matrix.os == 'ubuntu-22.04'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libwebkit2gtk-4.1-dev \
-            libappindicator3-dev \
-            librsvg2-dev \
-            patchelf
-
-      - name: macOS FFmpeg 编译依赖
-        if: matrix.os == 'macos-latest'
-        run: brew install nasm pkg-config
-
-      # macOS 没有官方 LGPL 构建，sidecar 需在 runner 上从源码编译（libvpx + FFmpeg），
-      # 实测约 5 分钟。版本固定（FFmpeg n7.1 / libvpx v1.17.0），编译结果可完全复用。
-      # key 绑定目标平台、这两个版本与构建脚本本身：任一变化即自动重编，不会误用旧产物。
-      - name: 缓存 macOS sidecar（FFmpeg/libvpx 编译产物）
-        id: sidecar-cache
-        if: matrix.os == 'macos-latest'
-        uses: actions/cache@v4
-        with:
-          path: src-tauri/sidecar
-          key: sidecar-${{ matrix.target }}-ffmpeg-n7.1-libvpx-v1.17.0-${{ hashFiles('scripts/fetch-sidecars.mjs') }}
-
-      - run: npm ci
-
-      - name: 准备并检查 sidecar（FFmpeg/ffprobe）
-        # 命中缓存时跳过源码编译，但仍必须逐项核验产物完整性：
-        # 缓存可能来自旧 runner 镜像，或只存了部分文件（缺许可证目录时 tauri 打包会失败）。
-        # --check 只校验 ffmpeg 的许可证 configure 行，缺文件会 exit 0，所以这里额外查文件。
-        run: |
-          use_cache=0
-          if [ "${{ steps.sidecar-cache.outputs.cache-hit }}" = "true" ]; then
-            echo "命中 sidecar 缓存，校验产物完整性"
-            use_cache=1
-            for required in \
-              "src-tauri/sidecar/ffmpeg-${{ matrix.target }}" \
-              "src-tauri/sidecar/ffprobe-${{ matrix.target }}" \
-              "src-tauri/sidecar/THIRD_PARTY_LICENSES/THIRD_PARTY_NOTICES.md"; do
-              if [ ! -f "$required" ]; then
-                echo "缓存不完整，缺少 $required"
-                use_cache=0
-              fi
-            done
-            # --check 只校验 ffmpeg 的许可证 configure 行；失败同样视为缓存不可用。
-            if [ "$use_cache" = "1" ] && ! node scripts/fetch-sidecars.mjs --target ${{ matrix.target }} --check; then
-              echo "缓存产物未通过许可证核验"
-              use_cache=0
-            fi
-          fi
-
-          if [ "$use_cache" = "0" ]; then
-            # 清掉可能残缺的缓存内容，避免与重新编译的产物混在一起。
-            rm -rf src-tauri/sidecar
-            echo "源码编译 sidecar（JOBS 取 runner 核数）"
-            JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc || echo 4) \
-              node scripts/fetch-sidecars.mjs --target ${{ matrix.target }}
-          else
-            echo "复用缓存的 sidecar，跳过编译"
-          fi
-
-      - name: 生成 release 用合并配置（base + sidecar externalBin）
-        shell: bash
-        run: |
-          python3 - <<'PY'
-          import json
-          with open('src-tauri/tauri.sidecar.conf.json', encoding='utf-8') as source:
-              config = json.load(source)
-          # 使用 ASCII 产品名以兼容 WiX 和发布资产命名。
-          config['productName'] = 'MediaToolbox'
-          with open('src-tauri/tauri.release.conf.json', 'w', encoding='utf-8') as output:
-              json.dump(config, output)
-          PY
-
-      - name: 构建前端
-        run: npx vite build
-
-      - uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tagName: ${{ github.ref_name }}
-          productName: 'MediaToolbox'
-          assetNamePattern: ${{ matrix.asset_pattern }}
-          releaseName: '本地多媒体工具箱 ${{ github.ref_name }}'
-          releaseBody: |
-            见 CHANGELOG.md。
-
-            **macOS 安装说明**：此安装包适用于 Apple 芯片，采用 ad hoc 签名，未经 Apple 公证。挂载 DMG 后，把应用拖到「应用程序」再启动。「仍要打开」仅在 macOS 允许为这次启动创建例外时出现。若 DMG 无法挂载、系统提示应用已损坏，或没有提供启动例外，请记录错误原文和 macOS 版本并联系维护者。
-
-            **许可证**：macOS 随包提供 FFmpeg（LGPL-2.1+）和 libvpx（BSD）的许可证。Windows 和 Linux 随包提供 BtbN 发行包的 FFmpeg 许可证（LGPL-3.0）与上游链接。详见仓库 THIRD_PARTY_NOTICES.md。
-          args: --target ${{ matrix.target }} --config "${{ github.workspace }}/src-tauri/tauri.release.conf.json"
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    uses: ./.github/workflows/build-desktop.yml
+    with:
+      publish: true

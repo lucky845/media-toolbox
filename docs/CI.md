@@ -1,7 +1,6 @@
 # CI 与发布
 
-> 三个工作流的**事实来源是 `.github/workflows/` 下的 YAML**，本文只记录它们的分工、
-> 闸门意图与固定策略，不逐段复述 YAML，避免两处漂移。
+> 工作流配置以 `.github/workflows/` 中的 YAML 为准。本文记录触发条件、验证入口和缓存策略。
 
 ---
 
@@ -11,11 +10,10 @@
 |---|---|---|
 | `ci.yml` | push / PR（纯文档改动除外） | 静态检查 + 测试 + 构建 + 基准 |
 | `deploy-pages.yml` | push 到 `main`（纯文档改动除外） | 构建并部署 Web 在线版 |
-| `release-desktop.yml` | 推送 `v*.*.*` tag | 三平台构建安装包并发布 Release |
+| `release-desktop.yml` | 推送 `v*.*.*` 标签，或在默认分支手动运行 | 共用 [桌面构建矩阵](../.github/workflows/build-desktop.yml)。推送标签时发布 Release，手动运行时核验安装包并预热缓存 |
 
-**文档改动不消耗 CI 分钟**：`ci.yml` 与 `deploy-pages.yml` 都配置了 `paths-ignore`，
-只改 `**.md`、`LICENSE`、`.gitignore`、`.editorconfig` 时不会触发。注意 `docs/`
-下的 `wasm-size.json` 与 `benchmark-results.json` 是构建产物，**仍会**触发流程。
+纯文档改动会被 `ci.yml` 的 `paths-ignore` 跳过，也不在 `deploy-pages.yml` 的站点输入白名单中。
+`docs/` 下的 `wasm-size.json` 与 `benchmark-results.json` 仍会触发 `ci.yml`。
 
 跳过的前提是 main 未配置必需的 required checks；若将来加了分支保护，需要为这些
 工作流补一个「总是成功」的占位 job，否则纯文档 PR 会卡在 pending。
@@ -69,9 +67,15 @@ CI 里跑的闸门，本地可单独执行：
 
 | 缓存 | 键 | 效果 |
 |---|---|---|
-| Rust 编译产物 | `Swatinem/rust-cache` 按 target 维护 | 显著缩短三平台构建时间 |
-| npm 依赖 | lockfile 哈希（`setup-node` 的 `cache: npm`） | 依赖未变时跳过下载 |
+| 桌面 Rust 编译产物 | `Swatinem/rust-cache` 按 runner、target、Rust 工具链与依赖维护 | 复用 `src-tauri/target` 下的依赖编译产物 |
+| macOS FFmpeg / ffprobe | target + sidecar 脚本及许可证说明的哈希 | 命中后校验二进制和许可证文件，跳过源码编译 |
+| npm 依赖 | lockfile 哈希（`setup-node` 的 `cache: npm`） | 复用已下载的 npm 包 |
 | `wasm-bindgen` 二进制 | `wasm-bindgen-<os>-<arch>-<version>` | 命中即秒级；未命中下载预编译包约 45 秒 |
+
+不同发布标签之间无法互读 GitHub Actions 缓存。发版前可在默认分支运行
+`gh workflow run release-desktop.yml --ref main`，等三平台验证成功后再推标签。
+这次手动运行会检查 DMG、macOS 应用归档、MSI、DEB 和 AppImage，并保存默认分支的缓存。
+正式发版读取该缓存。工具链或依赖变更、缓存过期时仍可能重新编译。
 
 **`wasm-bindgen` 用预编译二进制，不用 `cargo install`。** 后者每次从源码编译，
 耗时 2–4 分钟；预编译包带官方 sha256，下载后校验再解压。这套逻辑封装在
@@ -82,8 +86,8 @@ CI 里跑的闸门，本地可单独执行：
 由 `npm ci` 一并安装并被 npm 缓存覆盖。早期工作流里用 `npm i -D binaryen@^123`
 临时安装，每次都会改动 lockfile 并重新下载。
 
-GitHub Actions 对公共仓库免费（公开仓库不计分钟），但**私有仓库按分钟计**。当前实测：`ci` 约 2 分钟、
-`deploy-pages` 约 2 分钟、`release-desktop` 约 6–11 分钟（三平台并行）。
+GitHub Actions 标准托管 runner 对公共仓库免费。私有仓库受分钟配额限制。
+桌面三平台并行构建，整体耗时由最慢的平台决定。
 
 ### 触发分层
 
@@ -91,7 +95,7 @@ GitHub Actions 对公共仓库免费（公开仓库不计分钟），但**私有
 |---|---|---|
 | `ci.yml` | push / PR，忽略纯文档改动 | 质量闸门跟随每次代码提交 |
 | `deploy-pages.yml` | 仅产物相关路径变化 | 白名单见工作流 `paths` |
-| `release-desktop.yml` | 仅 `v*.*.*` tag | 发版才构建安装包 |
+| `release-desktop.yml` | `v*.*.*` 标签或默认分支手动运行 | 标签触发发布，手动运行验证并预热缓存 |
 
 `deploy-pages` 用**白名单**而非忽略清单：站点只由 `src/`、`public/`、构建配置与
 `crates/{core,ports,wasm}` 决定，其余改动不该重新部署。

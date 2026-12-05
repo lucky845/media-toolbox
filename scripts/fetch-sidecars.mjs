@@ -8,7 +8,8 @@
 // 用法：
 //   node scripts/fetch-sidecars.mjs --target aarch64-apple-darwin
 //   node scripts/fetch-sidecars.mjs --target x86_64-pc-windows-msvc
-//   node scripts/fetch-sidecars.mjs --check        # 只校验已存在的文件
+//   node scripts/fetch-sidecars.mjs --check        # 只校验已存在的二进制
+//   node scripts/fetch-sidecars.mjs --target aarch64-apple-darwin --check # 校验指定平台的完整产物
 
 import { execFileSync } from 'node:child_process';
 import { mkdir, readdir, stat, writeFile, chmod, copyFile } from 'node:fs/promises';
@@ -19,6 +20,8 @@ import { createReadStream } from 'node:fs';
 
 const repo = resolve(import.meta.dirname, '..');
 const sidecarDir = join(repo, 'src-tauri/sidecar');
+const licenseDir = join(sidecarDir, 'THIRD_PARTY_LICENSES');
+const macDeploymentTarget = '11.0';
 const args = process.argv.slice(2);
 // indexOf 未命中时返回 -1，直接 +1 会取到 args[0]（例如 --check 本身），需显式判空。
 const targetIndex = args.indexOf('--target');
@@ -125,7 +128,6 @@ function verifyMacLinkage(bin, deploymentTarget) {
 }
 
 async function prepareMacLicenseBundle(ffmpegSourceDir, vpxSourceDir) {
-  const licenseDir = join(sidecarDir, 'THIRD_PARTY_LICENSES');
   await mkdir(licenseDir, { recursive: true });
   await copyFile(join(repo, 'THIRD_PARTY_NOTICES.md'), join(licenseDir, 'THIRD_PARTY_NOTICES.md'));
   await copyFile(join(ffmpegSourceDir, 'COPYING.LGPLv2.1'), join(licenseDir, 'FFmpeg-LGPL-2.1.txt'));
@@ -134,38 +136,62 @@ async function prepareMacLicenseBundle(ffmpegSourceDir, vpxSourceDir) {
   }
 }
 
-async function main() {
-  await mkdir(sidecarDir, { recursive: true });
-
-  // ---- 只校验模式 ----
-  if (checkOnly) {
-    // 只校验当前 target 的产物：sidecar/ 下可能同时躺着其他平台的二进制，
-    // 在本机执行它们会 ENOEXEC，导致跨平台缓存命中时误判为「校验失败」。
-    const suffix = target ? `-${target}` : '';
-    const files = (await readdir(sidecarDir))
-      .filter((f) => (f.startsWith('ffmpeg') || f.startsWith('ffprobe')) && (!target || f.endsWith(suffix)));
-    if (files.length === 0) {
-      log(`sidecar/ 里没有 ${target || '任何'} 平台的产物。桌面版可以构建（图片/PDF 可用），但视频模块会提示「组件缺失」。`);
-      process.exit(0);
-    }
-    let ok = true;
-    for (const f of files) {
-      const full = join(sidecarDir, f);
-      if (!f.startsWith('ffmpeg')) continue;
-      const v = verifyLicense(full);
-      log(`${v.ok ? '✓' : '✗'} ${f}`);
-      if (v.configureLine) log(`    configure: ${v.configureLine.slice(0, 120)}…`);
-      if (!v.ok) {
-        log(`    ${v.reason}`);
-        ok = false;
-        continue;
+async function checkSidecars() {
+  let files;
+  if (target) {
+    const ext = target.includes('windows') ? '.exe' : '';
+    files = ['ffmpeg', 'ffprobe'].map((name) => `${name}-${target}${ext}`);
+    const licenses = SOURCES[target].kind === 'build'
+      ? ['FFmpeg-LGPL-2.1.txt', 'libvpx-LICENSE.txt', 'libvpx-PATENTS.txt']
+      : ['FFmpeg-BtbN-LICENSE.txt', 'FFmpeg-BtbN-source.txt'];
+    const required = [
+      ...files.map((file) => join(sidecarDir, file)),
+      ...['THIRD_PARTY_NOTICES.md', ...licenses].map((file) => join(licenseDir, file)),
+    ];
+    for (const file of required) {
+      const info = await stat(file).catch((error) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (!info?.isFile() || info.size === 0) {
+        log(`✗ 缺少有效的 sidecar 文件：${file}`);
+        return false;
       }
-      // 缓存命中时同样核验动态依赖与最低系统版本：缓存可能来自旧 runner 镜像。
-      const link = verifyMacLinkage(full, '11.0');
-      log(`${link.ok ? '✓' : '✗'} ${f}: ${link.reason}`);
-      if (!link.ok) ok = false;
     }
-    process.exit(ok ? 0 : 1);
+  } else {
+    files = (await readdir(sidecarDir)).filter((file) => /^(ffmpeg|ffprobe)-/.test(file));
+    if (files.length === 0) {
+      log('sidecar/ 里没有二进制。桌面版可以构建（图片/PDF 可用），但视频模块会提示「组件缺失」。');
+    }
+  }
+
+  let ok = true;
+  for (const file of files) {
+    const bin = join(sidecarDir, file);
+    const license = verifyLicense(bin);
+    log(`${license.ok ? '✓' : '✗'} ${file}: ${license.version ?? license.reason}`);
+    if (!license.ok) {
+      ok = false;
+      continue;
+    }
+    if (process.platform === 'darwin') {
+      const linkage = verifyMacLinkage(bin, macDeploymentTarget);
+      log(`${linkage.ok ? '✓' : '✗'} ${file}: ${linkage.reason}`);
+      if (!linkage.ok) ok = false;
+    }
+  }
+  return ok;
+}
+
+async function main() {
+  if (targetIndex >= 0 && !Object.hasOwn(SOURCES, target)) {
+    log(`未知 target: ${target}`);
+    process.exit(2);
+  }
+
+  await mkdir(sidecarDir, { recursive: true });
+  if (checkOnly) {
+    process.exitCode = (await checkSidecars()) ? 0 : 1;
+    return;
   }
 
   if (!target) {
@@ -175,10 +201,6 @@ async function main() {
   }
 
   const src = SOURCES[target];
-  if (!src) {
-    log(`未知 target: ${target}`);
-    process.exit(2);
-  }
 
   log(`目标: ${target}`);
   log(`来源: ${src.note}`);
@@ -193,7 +215,7 @@ async function main() {
     const vpxSource = join(tmp, 'libvpx-v1.17.0');
     const vpxBuild = join(tmp, 'libvpx-build-arm64');
     const vpxPrefix = join(tmp, 'libvpx-static-arm64');
-    const deploymentTarget = '11.0';
+    const deploymentTarget = macDeploymentTarget;
     const buildEnv = { ...process.env, MACOSX_DEPLOYMENT_TARGET: deploymentTarget };
     const jobs = process.env.JOBS ?? '4';
     await mkdir(vpxBuild, { recursive: true });
@@ -360,7 +382,6 @@ async function main() {
   }
 
   log('');
-  const licenseDir = join(sidecarDir, 'THIRD_PARTY_LICENSES');
   await mkdir(licenseDir, { recursive: true });
   await copyFile(join(repo, 'THIRD_PARTY_NOTICES.md'), join(licenseDir, 'THIRD_PARTY_NOTICES.md'));
   await copyFile(join(found.ffmpeg, '..', '..', 'LICENSE.txt'), join(licenseDir, 'FFmpeg-BtbN-LICENSE.txt'));
@@ -369,6 +390,4 @@ async function main() {
   log(`  cargo tauri build --target ${target} --config src-tauri/tauri.sidecar.conf.json`);
 }
 
-void stat;
-void existsSync;
 await main();
