@@ -3,7 +3,7 @@
 //! 用法：
 //!   cargo run --release -p media-native --example pdf_conformance -- <input.pdf> <op.json> <out>
 //! op.json: {"op":"rotate","degrees":90,"ranges":[{"from":1,"toInclusive":3}]}
-//! 输出一行 JSON 供 scripts/run-pdf-conformance.mjs 解析。
+//! 输出一行 JSON 供 scripts/verify/run-pdf-conformance.mjs 解析。
 
 use media_core::common::hash::blake3_hex;
 use media_core::pdf::ops::{pdf_merge, pdf_rotate, pdf_split, PageRange, PageSelector};

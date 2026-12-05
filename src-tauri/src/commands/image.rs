@@ -4,7 +4,7 @@
 //! 只把元数据回给前端。这是「桌面版能处理大文件」的根本原因 ——
 //! 20 MP 图如果走 IPC 传 Uint8Array，光序列化就要几百毫秒。
 
-use crate::commands::probe::desktop_limits;
+use super::capabilities::desktop_limits;
 use media_core::image::params::{EncodeOptions, ImageMeta, ImageParams};
 use media_core::image::pipeline::Ctx;
 use media_native::cancel::TaskGuard;
@@ -179,21 +179,6 @@ pub async fn image_process(
         meta,
         output_bytes: output.output_bytes,
     })
-}
-
-/// 只传输可完整读取且不超过预算的图片。
-#[tauri::command]
-pub async fn read_output_preview(path: String) -> Result<tauri::ipc::Response, ToolError> {
-    const MAX_PREVIEW: u64 = 8 * 1024 * 1024; // 8 MB
-    tokio::task::spawn_blocking(move || read_limited(path, MAX_PREVIEW).map(tauri::ipc::Response::new))
-        .await
-        .map_err(|e| ToolError::internal(format!("图片预览读取失败: {e}")))?
-}
-
-/// 写输出文件（用于「另存为」）。数据量小（用户主动保存单个结果）。
-#[tauri::command]
-pub fn write_output_file(path: String, data: Vec<u8>) -> Result<(), ToolError> {
-    write_atomic(&path, &data)
 }
 
 #[cfg(test)]

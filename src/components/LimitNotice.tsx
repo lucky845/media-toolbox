@@ -1,4 +1,4 @@
-import { DESKTOP_RELEASE_URL } from '../lib/errors';
+import { DESKTOP_RELEASE_URL } from '@/shared/errors';
 
 /**
  * 受限功能的常驻提示（规格 §15：每个受限功能旁必须有常驻提示，不能只在出错后弹窗）。

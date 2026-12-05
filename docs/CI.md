@@ -40,7 +40,7 @@ CI 里跑的闸门，本地可单独执行：
 | 脚本 | 检查什么 | 失败示例 |
 |---|---|---|
 | `check-core-boundary.mjs` | `crates/core/src/**` 禁止 `rayon`、`std::fs`、`std::net`、`std::thread`、`cfg(target_` | 为了「快点」在 core 里 `use rayon::prelude::*` |
-| `check-no-branching.mjs` | `src/features/**` 禁止 `@tauri-apps/`、`isTauri`、`window.__TAURI__` | 在图片页写 `if (isTauri) invoke(...)` |
+| `check-no-branching.mjs` | `src/features/`、`src/components/`、`src/app/layout/` 禁止 `@tauri-apps/`、`isTauri`、`window.__TAURI__` | 在图片页写 `if (isTauri) invoke(...)` |
 | `check-external-domains.mjs` | `dist/**` 里的外链只允许本项目域名与 Release 链接 | 引了 CDN 字体 |
 | `check-budget.mjs` | `BUDGET.md` §4 的阈值 | wasm 体积超预算 |
 | `check-notices.mjs` | `THIRD_PARTY_NOTICES.md` 必含 `@ffmpeg/core` 的 GPL 声明与源码地址 | 把可选组件从清单删了 |

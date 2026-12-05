@@ -3,8 +3,7 @@ name: deploy-pages
 on:
   push:
     branches: [main]
-    # 用白名单而不是忽略清单：站点只由这些输入决定，其余改动（文档、
-    # 脚本、Rust 侧、CI 配置）都不该重新部署。
+    # 站点由这份白名单中的源码、依赖和构建入口触发重新部署。
     paths: &site-inputs
       - 'src/**'
       - 'public/**'
@@ -13,9 +12,10 @@ on:
       - 'tsconfig*.json'
       - 'package.json'
       - 'package-lock.json'
-      - 'scripts/build-sw.mjs'
-      - 'scripts/copy-pdfjs.mjs'
-      - 'scripts/copy-wasm.mjs'
+      - 'scripts/build/build-sw.mjs'
+      - 'scripts/build/build-wasm.mjs'
+      - 'scripts/build/copy-pdfjs.mjs'
+      - 'scripts/build/copy-wasm.mjs'
       - 'crates/wasm/**'
       - 'crates/core/**'
       - 'crates/ports/**'
@@ -58,8 +58,8 @@ jobs:
 
       - name: build wasm
         run: |
-          node scripts/build-wasm.mjs --all --opt --require-opt
-          node scripts/copy-wasm.mjs
+          node scripts/build/build-wasm.mjs --all --opt --require-opt
+          node scripts/build/copy-wasm.mjs
 
       - name: build frontend
         run: npm run build  # tsc + vite + SW 编译
@@ -70,10 +70,10 @@ jobs:
 
       - name: 构建期闸门（部署前必须全绿）
         run: |
-          node scripts/check-external-domains.mjs
-          node scripts/check-base.mjs
-          node scripts/check-no-branching.mjs
-          node scripts/check-budget.mjs
+          node scripts/checks/check-external-domains.mjs
+          node scripts/checks/check-base.mjs
+          node scripts/checks/check-no-branching.mjs
+          node scripts/checks/check-budget.mjs
 
       - uses: actions/configure-pages@v5
         if: github.event_name != 'pull_request'

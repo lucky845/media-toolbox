@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useId, useRef, useState, type DragEvent } from 'react';
-import { listenNativeFileDrop } from '../lib/backend';
-import type { NativeDropPayload, InputRef } from '../lib/backend/types';
+import { listenNativeFileDrop } from '@/backend';
+import type { NativeDropPayload, InputRef } from '@/backend/types';
 
 interface Props {
   accept: string;

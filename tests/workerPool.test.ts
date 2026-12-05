@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import { WorkerPool, suggestedPoolSize } from '../src/lib/backend/web/workerPool';
-import { PROTOCOL_VERSION, type FromWorker, type ToWorker } from '../src/workers/protocol';
+import { WorkerPool, suggestedPoolSize } from '../src/backend/web/workerPool';
+import { PROTOCOL_VERSION, type FromWorker, type ToWorker } from '../src/backend/web/workers/protocol';
 
 /** 假 Worker：记录消息与 terminate 次数 */
 class FakeWorker {

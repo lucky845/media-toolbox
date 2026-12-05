@@ -1,4 +1,4 @@
-import { LimitNotice } from '../../components/LimitNotice';
+import { LimitNotice } from '@/components/LimitNotice';
 
 /** 原图 / 结果对比预览。两端同一组件（Web 是 File URL，桌面是文件读取后的 URL）。 */
 export function PreviewCompare({

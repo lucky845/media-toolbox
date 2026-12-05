@@ -1,19 +1,19 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { DropZone } from '../../components/DropZone';
-import { ErrorBanner } from '../../components/ErrorBanner';
-import { DesktopCta, LimitNotice } from '../../components/LimitNotice';
-import { getBackend } from '../../lib/backend';
-import { formatBytes } from '../../lib/errors';
+import { DropZone } from '@/components/DropZone';
+import { ErrorBanner } from '@/components/ErrorBanner';
+import { DesktopCta, LimitNotice } from '@/components/LimitNotice';
+import { getBackend } from '@/backend';
+import { formatBytes } from '@/shared/errors';
 import type {
   EncodeOptions,
   ImageMeta,
   InputRef,
   ToolError,
-} from '../../lib/backend/types';
-import { useCapabilities } from '../../store/capabilities';
-import { useQueue } from '../../store/queue';
-import { useSettings } from '../../store/settings';
-import { QueuePanel } from '../../components/QueuePanel';
+} from '@/backend/types';
+import { useCapabilities } from '@/state/capabilities';
+import { useQueue } from '@/state/queue';
+import { useSettings } from '@/state/settings';
+import { QueuePanel } from '@/components/tasks/QueuePanel';
 import { PreviewCompare } from './PreviewCompare';
 import {
   buildParams,

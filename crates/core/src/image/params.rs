@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 ///
 /// 这个常量存在的两个理由：
 /// 1. 它本来就应该是一个具名常量（而不是散落在核函数里的字面量 `3.0`）；
-/// 2. 它让 `scripts/verify-single-source.mjs` 能通过「改一个常量」来演示
+/// 2. 它让 `scripts/verify/verify-single-source.mjs` 能通过「改一个常量」来演示
 ///    「一处改动同时影响 Web 与桌面」—— 而不必用脆弱的正则改写表达式
 ///    （那种做法在 `cargo fmt` 之后就会失效，我们踩过两次）。
 pub const LANCZOS_LOBES: i32 = 3;

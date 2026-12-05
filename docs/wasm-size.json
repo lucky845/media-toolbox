@@ -1,6 +1,6 @@
 {
   "generatedAt": "2026-12-02T09:40:03.982Z",
-  "note": "由 scripts/build-wasm.mjs 生成；docs/BUDGET.md 的 [待测] 项以此为准",
+  "note": "由 scripts/build/build-wasm.mjs 生成；docs/BUDGET.md 的 [待测] 项以此为准",
   "packages": [
     {
       "pkg": "core_image",

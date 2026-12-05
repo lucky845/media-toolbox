@@ -1,9 +1,9 @@
 import { useState } from 'react';
-import { useCapabilities } from '../../store/capabilities';
-import { LimitNotice } from '../../components/LimitNotice';
-import type { Limits } from '../../lib/backend/types';
-import { DESKTOP_RELEASE_URL, FEEDBACK_URL, formatBytes } from '../../lib/errors';
-import { appVersion, buildDiagnostics, copyDiagnostics } from '../../lib/diagnostics';
+import { useCapabilities } from '@/state/capabilities';
+import { LimitNotice } from '@/components/LimitNotice';
+import type { Limits } from '@/backend/types';
+import { DESKTOP_RELEASE_URL, FEEDBACK_URL, formatBytes } from '@/shared/errors';
+import { appVersion, buildDiagnostics, copyDiagnostics } from './diagnostics';
 
 /**
  * 站内「能力与限制」页（规格 §15 的硬交付物）。

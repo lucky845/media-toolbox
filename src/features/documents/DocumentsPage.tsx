@@ -1,13 +1,13 @@
 import { useCallback, useState } from 'react';
-import { DropZone } from '../../components/DropZone';
-import { ErrorBanner } from '../../components/ErrorBanner';
-import { LimitNotice } from '../../components/LimitNotice';
-import { ProgressBar } from '../../components/ProgressBar';
-import { getBackend } from '../../lib/backend';
-import { submitTask, useTaskProgress } from '../../store/queue';
-import { formatBytes } from '../../lib/errors';
-import type { InputRef, TaskResult, ToolError } from '../../lib/backend/types';
-import { useCapabilities } from '../../store/capabilities';
+import { DropZone } from '@/components/DropZone';
+import { ErrorBanner } from '@/components/ErrorBanner';
+import { LimitNotice } from '@/components/LimitNotice';
+import { ProgressBar } from '@/components/tasks/ProgressBar';
+import { getBackend } from '@/backend';
+import { submitTask, useTaskProgress } from '@/state/queue';
+import { formatBytes } from '@/shared/errors';
+import type { InputRef, TaskResult, ToolError } from '@/backend/types';
+import { useCapabilities } from '@/state/capabilities';
 
 type Direction = 'docx2pdf' | 'pdf2docx';
 type PendingOutput = Pick<TaskResult, 'bytes' | 'outputName'>;

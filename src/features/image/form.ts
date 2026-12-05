@@ -11,7 +11,7 @@ import type {
   ImageParams,
   ResizeMode,
   Rotation,
-} from '../../lib/backend/types';
+} from '@/backend/types';
 
 export interface ImageFormState {
   scalePercent: number; // 100 = 不缩放

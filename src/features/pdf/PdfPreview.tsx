@@ -3,12 +3,12 @@
 // 这里只负责「何时请求哪一页」以及把 ImageBitmap 画到 <canvas> 上。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ProgressBar } from '../../components/ProgressBar';
-import { getBackend } from '../../lib/backend';
-import { getPdfRenderBackend, PdfRenderBackend } from '../../lib/backend/web/pdfRenderBackend';
-import { submitTask, useTaskProgress } from '../../store/queue';
-import { useCapabilities } from '../../store/capabilities';
-import type { InputRef, PageRange, ToolError } from '../../lib/backend/types';
+import { ProgressBar } from '@/components/tasks/ProgressBar';
+import { getBackend } from '@/backend';
+import { getPdfRenderBackend, PdfRenderBackend } from '@/backend/web/pdfRenderBackend';
+import { submitTask, useTaskProgress } from '@/state/queue';
+import { useCapabilities } from '@/state/capabilities';
+import type { InputRef, PageRange, ToolError } from '@/backend/types';
 
 interface PdfPreviewProps {
   file: File;

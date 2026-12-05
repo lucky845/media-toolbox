@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
-import { DropZone } from '../../components/DropZone';
-import { ErrorBanner } from '../../components/ErrorBanner';
-import { LimitNotice } from '../../components/LimitNotice';
-import { ProgressBar } from '../../components/ProgressBar';
-import { getBackend } from '../../lib/backend';
-import { submitTask, useTaskProgress } from '../../store/queue';
-import { useCapabilities } from '../../store/capabilities';
+import { DropZone } from '@/components/DropZone';
+import { ErrorBanner } from '@/components/ErrorBanner';
+import { LimitNotice } from '@/components/LimitNotice';
+import { ProgressBar } from '@/components/tasks/ProgressBar';
+import { getBackend } from '@/backend';
+import { submitTask, useTaskProgress } from '@/state/queue';
+import { useCapabilities } from '@/state/capabilities';
 import { PdfPreview } from './PdfPreview';
-import { formatBytes, isToolError } from '../../lib/errors';
-import type { InputRef, PageRange, PdfMeta, TaskPayload, ToolError } from '../../lib/backend/types';
+import { formatBytes, isToolError } from '@/shared/errors';
+import type { InputRef, PageRange, PdfMeta, TaskPayload, ToolError } from '@/backend/types';
 
 function pdfError(error: unknown): ToolError {
   if (isToolError(error)) return error;

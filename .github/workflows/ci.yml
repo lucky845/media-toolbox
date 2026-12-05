@@ -54,7 +54,7 @@ jobs:
         run: cargo build --release -p media-wasm --target wasm32-unknown-unknown --no-default-features --features image
 
       - name: core 边界检查（无 rayon/fs/net/thread）
-        run: node scripts/check-core-boundary.mjs
+        run: node scripts/checks/check-core-boundary.mjs
 
   web:
     name: web (typecheck + build + 闸门)
@@ -89,10 +89,10 @@ jobs:
           # --opt --require-opt：wasm-opt 必须真的跑成功。
           # 历史问题：feature 参数不全导致 wasm-opt 恒退出 1 被 catch 吞掉，
           # 产物 optApplied=false 且多传约 9% 体积，而 CI 一路绿灯。
-          node scripts/build-wasm.mjs --all --opt --require-opt
+          node scripts/build/build-wasm.mjs --all --opt --require-opt
 
       - name: copy wasm into public/（CI 构建期生成，不进仓库）
-        run: node scripts/copy-wasm.mjs
+        run: node scripts/build/copy-wasm.mjs
 
       - name: build 图片/PDF 一致性程序（native 侧）
         run: |
@@ -100,24 +100,24 @@ jobs:
           cargo build --release -p media-native --example pdf_conformance
 
       - name: PDF 双端一致性（native vs wasm 逐字节相等）
-        run: node scripts/run-pdf-conformance.mjs
+        run: node scripts/verify/run-pdf-conformance.mjs
 
       - name: B1 基准（12 MP lanczos，native vs wasm，结果入 docs/benchmark-results.json）
-        run: node scripts/benchmark.mjs
+        run: node scripts/verify/benchmark.mjs
 
       - run: npm run build  # tsc + vite + SW 编译
 
       - name: 外部域名扫描
-        run: node scripts/check-external-domains.mjs
+        run: node scripts/checks/check-external-domains.mjs
 
       - name: base 与路径检查
-        run: node scripts/check-base.mjs
+        run: node scripts/checks/check-base.mjs
 
       - name: 前端分叉检查
-        run: node scripts/check-no-branching.mjs
+        run: node scripts/checks/check-no-branching.mjs
 
       - name: 体积预算
-        run: node scripts/check-budget.mjs
+        run: node scripts/checks/check-budget.mjs
 
       # 真实浏览器端到端：构建期产物（含 worker + wasm + SW）就绪后才能跑。
       # 缓存 Playwright 浏览器，避免每次从零下载 ~150MB（GitHub 免费额度按分钟计费）。
@@ -163,4 +163,4 @@ jobs:
           command: check licenses
           arguments: --all-features
       - name: 可选 GPL 组件的声明必须存在
-        run: node scripts/check-notices.mjs
+        run: node scripts/checks/check-notices.mjs

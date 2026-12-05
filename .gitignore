@@ -42,6 +42,7 @@ CNAME
 # --- 系统 / 编辑器 ---
 .DS_Store
 .idea/
+/.openidea/
 .vscode/
 *.log
 .env

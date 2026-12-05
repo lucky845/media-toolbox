@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ImageMeta } from '../../lib/backend/types';
+import type { ImageMeta } from '@/backend/types';
 import {
   buildParams,
   canvasError,

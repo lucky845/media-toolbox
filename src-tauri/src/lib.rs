@@ -29,13 +29,13 @@ pub fn run() {
             }
         })
         .invoke_handler(tauri::generate_handler![
-            commands::probe::probe_capabilities,
+            commands::capabilities::probe_capabilities,
             commands::image::image_probe,
             commands::image::image_process,
-            commands::image::read_output_preview,
-            commands::image::write_output_file,
-            commands::video::video_probe,
-            commands::video::video_transcode,
+            commands::files::read_output_preview,
+            commands::files::write_output_file,
+            commands::video::probe::video_probe,
+            commands::video::transcode::video_transcode,
             commands::video::video_extract_frame,
             commands::video::video_extract_audio,
             commands::office::office_convert,
@@ -43,8 +43,8 @@ pub fn run() {
             commands::pdf::pdf_probe,
             commands::pdf::pdf_read_preview,
             commands::pdf::pdf_run,
-            commands::cancel_task,
-            commands::sidecar_info,
+            commands::tasks::cancel_task,
+            commands::capabilities::sidecar_info,
         ])
         .run(tauri::generate_context!())
         .expect("Tauri 启动失败");
