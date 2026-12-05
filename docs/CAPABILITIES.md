@@ -39,11 +39,11 @@
 | 封面帧 | ✅ | ✅ | Web 用 WebCodecs 解一帧，桌面用 ffmpeg |
 | 元数据 / 首帧预览 | ✅ 轻量（mp4box.js 解析头部） | ✅ ffprobe 全量 | Web 只解析需要的字段，不解析整棵树 |
 | 批量视频 | ❌ | ✅ | 浏览器内存与时长都撑不住 |
-| 可选降级：ffmpeg.wasm 单线程 | ⚠️ **用户手动点击才下载**（31 MB raw / 9.7 MB gzip） | — | 分包、GPL-2.0-or-later 声明常驻；绝不预取，否则单人吃掉月流量预算的 80% |
+| 可选降级：ffmpeg.wasm 单线程 | ❌ **尚未接线**（计划中：用户手动点击才下载，31 MB raw / 9.7 MB gzip） | — | 分包、GPL-2.0-or-later 声明常驻；绝不预取，否则单人吃掉月流量预算的 80%。能力探测不再宣称该引擎可用 |
 
 **视频三路线裁决结论**（详见 `docs/ARCHITECTURE.md` §6）：
 - **A. WebCodecs + 宽松许可 muxer = Web 默认**。理由：包小（约 150 KB br）、无 GPL、硬件加速；代价是容器与编码器由浏览器决定。
-- **B. 单线程 ffmpeg.wasm = 可选降级**，用户点击才下载。理由：格式覆盖最全，但 9.7 MB gzip 且慢 5–20 倍；GPL 义务不可回避。
+- **B. 单线程 ffmpeg.wasm = 可选降级（尚未接线）**，计划为用户点击才下载。理由：格式覆盖最全，但 9.7 MB gzip 且慢 5–20 倍；GPL 义务不可回避。当前能力探测只声明 WebCodecs。
 - **C. Tauri FFmpeg sidecar = 桌面唯一路径**。理由：全格式、硬件编码、流式大文件，三者都要原生进程。
 
 ---
@@ -78,7 +78,7 @@
 | 功能 | Web（在线版） | 桌面版 | 说明 |
 |---|---|---|---|
 | 批量队列 | ✅（Worker 池 1–2） | ✅（rayon + 子进程池可配） | 单任务进度 + 总进度 |
-| 取消 | ⚠️ 只能「终止级」取消（`worker.terminate()`） | ✅ 硬取消（信号 + 进程树 + 清理临时文件） | `capabilities().cancel.hard` 暴露差异 |
+| 取消 | ⚠️ 图片任务优先软取消（worker 在检查点停下并保留复用），宽限期 250 ms 内无响应则回退 `worker.terminate()` 重建；视频为细粒度取消 | ✅ 硬取消（信号 + 进程树 + 清理临时文件） | `capabilities().cancel.hard` 暴露差异；wasm 流水线是同步调用，无法在执行中打断 |
 | 暂停 | ⚠️ 仅队列级（不再取新任务） | ⚠️ 同 | `running` 任务不能暂停（wasm 同步执行；FFmpeg 的 SIGSTOP 在 Windows 无对应语义），只给取消 |
 | 重试 | ✅ | ✅ | 失败/取消后，`attempt ≤ 3` |
 | 原图/结果对比预览 | ✅ OffscreenCanvas / ImageBitmap | ✅ 同一组件 | 桌面端也用 WebView 画预览，不用原生窗口 |
