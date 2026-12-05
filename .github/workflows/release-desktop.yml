@@ -27,7 +27,21 @@ jobs:
         with:
           targets: ${{ matrix.target }}
 
+      # 此前无 key，rust-cache 默认把 job id 与环境哈希拼进 key，每次发版都得到
+      # 「No cache found.」——三平台各自重新下载 300+ crate 并全量编译（实测
+      # tauri-action 占 Windows 443s / macOS 384s / Linux 237s）。
+      #
+      # key 组成（rust-cache v2 src/config.ts）：v0-rust-<key>[-<job>]-<OS>-<arch>[-<envHash>][-<lockHash>]
+      # 关掉两个开关后只剩 v0-rust-release-<target>-<OS>-<arch>，跨发版稳定可复用。
+      #
+      # 安全性：rust-cache 用不含 lockfile 哈希的 restoreKey 作回退，恢复到旧缓存后会
+      # 先清空 target 再编译（src/restore.ts），依赖变化不会误用旧产物。
+      # 注意 rust-cache@v2 没有 restore-keys 输入（它自己管回退），不要加。
       - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+          add-job-id-key: false
+          add-rust-environment-hash-key: false
 
       - uses: actions/setup-node@v4
         with:
