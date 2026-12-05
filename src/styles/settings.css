@@ -1,0 +1,13 @@
+.activity-settings-row { display: flex; align-items: center; justify-content: space-between; gap: 18px; padding: 14px 0; border-top: 1px solid var(--line-soft); }
+.activity-settings-row:first-of-type { border-top: 0; padding-top: 0; }
+.activity-settings-row label { color: var(--ink); font-weight: 600; }
+.activity-settings-row .hint { max-width: 38rem; margin-top: 4px; }
+.activity-settings-row select { min-width: 11rem; }
+.activity-range { display: flex; align-items: center; gap: 10px; min-width: min(18rem, 48%); }
+.activity-range input { flex: 1; }
+.activity-range span { width: 2.5rem; color: var(--cyan); font-family: var(--mono); text-align: right; }
+
+@media (max-width: 680px) {
+  .activity-settings-row { align-items: start; flex-direction: column; gap: 9px; }
+  .activity-range { width: 100%; }
+}

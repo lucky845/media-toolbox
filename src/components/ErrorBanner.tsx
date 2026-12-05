@@ -1,5 +1,5 @@
-import { DESKTOP_RELEASE_URL, messageOf } from '../lib/errors';
-import type { ToolError } from '../lib/backend/types';
+import { DESKTOP_RELEASE_URL, messageOf } from '@/shared/errors';
+import type { ToolError } from '@/backend/types';
 
 export function ErrorBanner({
   error,

@@ -1,6 +1,6 @@
 //! 纯算法层。
 //!
-//! 铁律（CI 强制，见 `scripts/check-core-boundary.mjs`）：
+//! 铁律（CI 强制，见 `scripts/checks/check-core-boundary.mjs`）：
 //! - 不碰文件路径、不碰网络、不碰线程实现、不直接读时钟；
 //! - 不出现 `rayon`、`std::fs`、`std::net`、`std::thread`、`cfg(target_arch)`；
 //! - 并行只能来自 `media_ports::Parallel`，进度只能来自 `media_ports::ProgressSink`；

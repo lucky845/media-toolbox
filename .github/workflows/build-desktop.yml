@@ -55,7 +55,7 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: src-tauri/sidecar
-          key: desktop-sidecar-${{ matrix.target }}-${{ hashFiles('scripts/fetch-sidecars.mjs', 'THIRD_PARTY_NOTICES.md') }}
+          key: desktop-sidecar-${{ matrix.target }}-${{ hashFiles('scripts/build/fetch-sidecars.mjs', 'THIRD_PARTY_NOTICES.md') }}
 
       - run: npm ci
 
@@ -66,18 +66,18 @@ jobs:
           TARGET: ${{ matrix.target }}
           SIDECAR_CACHE_HIT: ${{ steps.sidecar-cache.outputs.cache-hit }}
         run: |
-          if [[ "$SIDECAR_CACHE_HIT" == 'true' ]] && node scripts/fetch-sidecars.mjs --target "$TARGET" --check; then
+          if [[ "$SIDECAR_CACHE_HIT" == 'true' ]] && node scripts/build/fetch-sidecars.mjs --target "$TARGET" --check; then
             echo '复用缓存的 sidecar，跳过编译'
             exit 0
           fi
           brew install nasm pkg-config
           JOBS=$(sysctl -n hw.ncpu)
           export JOBS
-          node scripts/fetch-sidecars.mjs --target "$TARGET"
+          node scripts/build/fetch-sidecars.mjs --target "$TARGET"
 
       - name: 下载并检查 FFmpeg sidecar
         if: runner.os != 'macOS'
-        run: node scripts/fetch-sidecars.mjs --target ${{ matrix.target }}
+        run: node scripts/build/fetch-sidecars.mjs --target ${{ matrix.target }}
 
       - name: 保存 macOS FFmpeg sidecar 缓存
         if: runner.os == 'macOS' && !inputs.publish && steps.sidecar-cache.outputs.cache-hit != 'true'

@@ -3,7 +3,7 @@
 //! 用法：
 //!   cargo run --release -p media-native --example conformance -- <input> <params.json> <encode.json> <out>
 //!
-//! 输出到 stdout 的一行 JSON 供 `scripts/run-conformance.mjs` 解析。
+//! 输出到 stdout 的一行 JSON 供 `scripts/verify/run-conformance.mjs` 解析。
 
 use media_native::{NativeCtx, RayonParallel, TaskCancel};
 use media_ports::limits::Limits;

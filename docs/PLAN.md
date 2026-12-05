@@ -26,8 +26,8 @@
 
 | 文件 | 生成者 |
 |---|---|
-| [`wasm-size.json`](wasm-size.json) | `scripts/build-wasm.mjs` |
-| [`benchmark-results.json`](benchmark-results.json) | `scripts/benchmark.mjs` |
+| [`wasm-size.json`](wasm-size.json) | `scripts/build/build-wasm.mjs` |
+| [`benchmark-results.json`](benchmark-results.json) | `scripts/verify/benchmark.mjs` |
 
 ## 归档
 

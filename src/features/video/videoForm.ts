@@ -1,6 +1,6 @@
 // 视频转码表单状态与参数构造（features 层只依赖 Backend 类型，不依赖任何 Web 实现）。
 
-import type { VideoTranscodeParams } from '../../lib/backend/types';
+import type { VideoTranscodeParams } from '@/backend/types';
 
 export interface VideoFormState {
   container: 'mp4' | 'webm';

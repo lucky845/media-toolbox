@@ -201,25 +201,42 @@ npm run preview                              # 推荐：Vite 会给 .wasm 正确
 
 ---
 
-## 架构
+## 项目结构
 
+```text
+media-toolbox/
+├── src/                  # Web 和桌面共用的前端
+│   ├── app/              # 启动入口、导航、应用布局与 Service Worker
+│   ├── features/         # 图片、PDF、视频、文档、任务中心、设置与帮助
+│   ├── components/       # 跨页面组件，tasks/ 内有任务卡、队列与进度条
+│   ├── backend/          # 统一处理接口与 Web、桌面适配
+│   │   └── web/workers/  # 图片与文档 Worker、消息协议
+│   ├── state/            # 任务队列、设置、最近任务与平台能力
+│   ├── shared/           # 跨模块的错误处理与格式化
+│   └── styles/           # 全局主题、布局、组件和各功能的 CSS
+├── crates/
+│   ├── ports/            # 接口、进度、取消、阈值和错误码
+│   ├── core/             # 双端共用的图片、色彩、PDF、视频参数与文档处理
+│   ├── wasm/             # 浏览器端的 wasm-bindgen 接口
+│   └── native/           # 桌面端的并行、文件 I/O 与子进程
+├── src-tauri/            # Tauri 桌面入口、打包配置与图标
+│   └── src/
+│       ├── commands/     # 按功能组织的 Tauri IPC 命令
+│       └── sidecar/      # FFmpeg、ffprobe 和 LibreOffice 的查找与探测
+├── public/               # 网站静态资源与 WASM 加载代码
+├── scripts/
+│   ├── build/            # WASM、PDF.js、Service Worker 与桌面 sidecar 构建准备
+│   ├── checks/           # 代码边界、站点产物、体积与许可证检查
+│   └── verify/           # Web/原生结果一致性与性能基准
+├── tests/
+│   ├── e2e/              # 浏览器场景、统一运行入口与视频 smoke test
+│   └── fixtures/         # 测试用图片、视频和文档
+├── docs/                 # 架构、契约、兼容性、CI 与基准
+│   └── archive/          # 历史阶段记录
+└── .github/workflows/    # CI、GitHub Pages 部署与桌面发布
 ```
-crates/
-├── ports/      # trait：Source/Sink/Progress/Cancel/Parallel/Codec + 阈值 + 错误码
-├── core/       # 纯算法：image/color/pdf/video，只处理字节（无路径/网络/线程）
-├── wasm/       # wasm-bindgen 薄包装（单线程）
-└── native/     # rayon + 文件 IO + 子进程
-src-tauri/      # Tauri 2 壳：commands / sidecar 探测 / 菜单
-src/
-├── lib/backend/  # Backend 接口 + Web/Desktop 两个实现
-├── workers/      # Worker 消息协议 + 图片/doc Worker
-├── features/     # 页面（image / pdf / video / documents / help）
-├── components/   # 通用组件
-└── store/        # Zustand：queue / settings / capabilities
-scripts/         # 构建、闸门、一致性验证、基准
-docs/            # 架构、契约、归属、预算、CI、兼容性；archive/ 存阶段性记录
-.github/workflows/  # ci / deploy-pages / release-desktop
-```
+
+样式统一从 `src/app/main.tsx` 加载。模块单元测试与对应实现放在 `src/` 下，跨模块测试放在 `tests/` 下。构建生成的 `dist/`、`target/`、`crates/wasm/pkg/`、`public/pdfjs/` 和 `src-tauri/sidecar/` 由 Git 忽略。
 
 核心约束（违反即不合格）：无后端服务器 / 无云函数 / 文件只经显式授权 / 运行期零第三方域名请求 / 大二进制不进 git / 阈值单一来源。
 
@@ -250,14 +267,15 @@ cd src-tauri && npm run tauri dev                           # 或 cargo tauri de
 ## 测试
 
 ```bash
-cargo test --workspace                 # Rust 单元与集成测试，含 FFmpeg 集成测试
-(cd src-tauri && cargo test --lib)      # 桌面端 Tauri 命令测试
-npm test                               # 前端单元测试
-node scripts/run-conformance.mjs       # 图片双端一致性：21 个用例，逐字节相等
-node scripts/run-pdf-conformance.mjs   # PDF 双端一致性：3 个用例（需先 build 两个程序）
-node scripts/benchmark.mjs             # B1 基准：12 MP lanczos native vs wasm（3 次取中位数）
-node scripts/verify-single-source.mjs  # 「一处改两端生效」的机器验证
-node tests/e2e/smoke.mjs http://localhost:4173  # 真实浏览器端到端（另有 pdf/pdf-render/video/documents/offline/mime-fallback）
+cargo test --workspace                         # Rust 单元与集成测试，含 FFmpeg 集成测试
+(cd src-tauri && cargo test --lib)             # 桌面端 Tauri 命令测试
+npm test                                       # 前端单元测试
+npm run verify:conformance                     # 图片双端一致性，逐字节相等
+node scripts/verify/run-pdf-conformance.mjs    # PDF 双端一致性（需先构建 native 示例和 WASM）
+node scripts/verify/benchmark.mjs              # B1 基准：12 MP Lanczos（3 次取中位数）
+npm run verify:single-source                   # 「一处改两端生效」的机器验证
+npm run test:e2e                               # 构建后运行完整浏览器套件，自动启动预览
+npm run test:e2e -- smoke video                # 仅运行指定场景
 ```
 
 运行视频 smoke test 前，安装 Chrome 和带 libx264 的 FFmpeg（含 ffprobe）。执行 `npm run build`，启动 `npm run preview`，然后在另一终端运行以下命令。
@@ -269,11 +287,11 @@ npm run smoke:video -- http://localhost:4173
 CI 闸门（三个 workflow 自动跑）：
 
 ```bash
-node scripts/check-core-boundary.mjs    # core 里禁止 rayon/fs/thread
-node scripts/check-no-branching.mjs     # features/ 里禁止按壳分支
-node scripts/check-external-domains.mjs # dist 里禁止第三方域名
-node scripts/check-budget.mjs           # 体积预算
-node scripts/check-notices.mjs          # 许可证声明完整性
+node scripts/checks/check-core-boundary.mjs    # core 里禁止 rayon/fs/thread
+node scripts/checks/check-no-branching.mjs     # features/ 里禁止按壳分支
+node scripts/checks/check-external-domains.mjs # dist 里禁止第三方域名
+node scripts/checks/check-budget.mjs           # 体积预算
+node scripts/checks/check-notices.mjs          # 许可证声明完整性
 ```
 
 ## 发布流程
@@ -342,7 +360,7 @@ node scripts/check-notices.mjs          # 许可证声明完整性
 一句话：**「核心算法只写一份」不是口号，是可机器验证的**。
 
 ```bash
-node scripts/verify-single-source.mjs
+node scripts/verify/verify-single-source.mjs
 ```
 
 它会改一处 `crates/core` 的重采样核 → 重建 wasm 与 native → 跑同一组输入 → 断言两端输出**仍然逐字节一致**且**两端输出都变了**。做不到退出码非 0。

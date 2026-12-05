@@ -4,7 +4,7 @@ import {
   isTerminal,
   validateFromWorker,
   type FromWorker,
-} from '../src/workers/protocol';
+} from '../src/backend/web/workers/protocol';
 
 describe('Worker 协议不变量（docs/CONTRACTS.md §6）', () => {
   it('终止消息判定只认 done/error/cancelled', () => {

@@ -5,7 +5,7 @@ use media_ports::Parallel;
 /// wasm 唯一实现：GitHub Pages 无 COOP/COEP → 无 SharedArrayBuffer → 无 threads。
 ///
 /// 即使未来 Pages 支持了，也不该在这里改 —— 那要先在 `capabilities().image.parallel` 里
-/// 把 1 改成真实值，并且通过 `scripts/check-budget.mjs` 的体积闸门。
+/// 把 1 改成真实值，并且通过 `scripts/checks/check-budget.mjs` 的体积闸门。
 pub struct Serial;
 
 impl Parallel for Serial {

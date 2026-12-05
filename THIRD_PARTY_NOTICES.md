@@ -61,7 +61,7 @@ pdf.js 的 10 个标准字体（Foxit*.pfb，来自 pdf.js 发行包）随构建
 >    - 完整对应源码：https://github.com/ffmpegwasm/ffmpeg.wasm （含 `Dockerfile` 与构建脚本）
 >    - FFmpeg 上游源码：https://git.ffmpeg.org/ffmpeg.git（对应版本见 core 包的 `package.json`）
 >    - 许可证全文：https://www.gnu.org/licenses/old-licenses/gpl-2.0.html
-> 3. 站点不在首屏引用它，`scripts/check-budget.mjs` 会断言 `index.html` 不含 ffmpeg 引用。
+> 3. 站点不在首屏引用它，`scripts/checks/check-budget.mjs` 会断言 `index.html` 不含 ffmpeg 引用。
 >
 > 若你不接受 GPL 义务，**不使用该按钮即可** —— 视频功能会自动走 WebCodecs（默认路径，无额外义务）。
 
@@ -97,7 +97,7 @@ pdf.js 的 10 个标准字体（Foxit*.pfb，来自 pdf.js 发行包）随构建
 | 构建来源 | Windows/Linux：BtbN/FFmpeg-Builds 的静态 **`-lgpl`** 变体；macOS：FFmpeg n7.1 与 libvpx v1.17.0 源码静态编译（`--disable-gpl`，启用 VideoToolbox 等系统组件与 libvpx VP9） |
 | 许可证 | macOS：**LGPL-2.1-or-later**；Windows/Linux 的 BtbN LGPL 构建：**LGPL-3.0**（`--enable-version3`）。均未启用 `--enable-gpl` 或 `--enable-nonfree` |
 | 源码获取 | https://git.ffmpeg.org/ffmpeg.git （tag 见 `src-tauri/sidecar/SHA256SUMS` 同目录的版本记录） |
-| 构建脚本 | https://github.com/BtbN/FFmpeg-Builds （Windows/Linux）；macOS 的 `configure` 命令行记录在 `scripts/fetch-sidecars.mjs` 的输出里 |
+| 构建脚本 | https://github.com/BtbN/FFmpeg-Builds （Windows/Linux）；macOS 的 `configure` 命令行记录在 `scripts/build/fetch-sidecars.mjs` 的输出里 |
 | 合规要点 | macOS 当前采用静态链接（`--enable-static --disable-shared`），Windows/Linux 的 BtbN 包是静态 LGPL 发行版；对应许可证文本和上游源码/发行链接随安装包提供。不得把这些构建宣称为 MIT。静态链接的再分发义务依 LGPL 版本和实际打包方式判断，应随发布版本一并复核。 |
 
 > ### 什么时候 FFmpeg 会变成 GPL？
@@ -114,7 +114,7 @@ pdf.js 的 10 个标准字体（Foxit*.pfb，来自 pdf.js 发行包）随构建
 >
 > 本项目的运行期防线：`src-tauri/src/sidecar.rs` 在启动时读取 `ffmpeg -version` 的 configure 行，
 > 若发现上述任一开关，会在「关于」页标红并拒绝启用视频模块 —— 而不是等发布后才被发现。
-> CI 的 `scripts/fetch-sidecars.mjs` 也会在拉取后立即核验，失败即中止构建。
+> CI 的 `scripts/build/fetch-sidecars.mjs` 也会在拉取后立即核验，失败即中止构建。
 
 **桌面版不启用硬件编码之外的 GPL 编码器**：H.264 编码走系统硬件编码器
 （macOS VideoToolbox / Windows NVENC·QSV·AMF / Linux VAAPI），软件编码用 VP9（libvpx，BSD）
@@ -150,7 +150,7 @@ pdf.js 的 10 个标准字体（Foxit*.pfb，来自 pdf.js 发行包）随构建
 
 ## 四、许可证合规的自检清单
 
-发布前逐项确认（CI 中 `scripts/check-notices.mjs` 会自动校验前 5 项）：
+发布前逐项确认（CI 中 `scripts/checks/check-notices.mjs` 会自动校验前 5 项）：
 
 - [ ] 本文件存在，且包含 `@ffmpeg/core → GPL-2.0-or-later` 的声明与源码地址
 - [ ] 包含「哪些构建标志会触发 GPL」的说明（`--enable-gpl` / `libx264` / `libx265`）
@@ -181,4 +181,4 @@ ldd ./ffmpeg 2>/dev/null | grep -E 'x264|x265|fdk'
 otool -L ./ffmpeg | grep -E 'x264|x265|fdk'
 ```
 
-本项目的 `scripts/fetch-sidecars.mjs --check` 会自动执行上述第 2 步，失败即中止构建。
+本项目的 `scripts/build/fetch-sidecars.mjs --check` 会自动执行上述第 2 步，失败即中止构建。

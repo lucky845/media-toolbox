@@ -28,11 +28,11 @@
 ```
                        ┌─────────────────────────────────────────────┐
                        │  src/  (一份前端：React 19 + TS + Zustand)   │
-                       │  features/  store/  components/  workers/    │
+                       │  app/    features/    components/    state/ │
                        └───────────────┬─────────────────────────────┘
                                        │ 只依赖 Backend 接口
                        ┌───────────────▼─────────────────────────────┐
-                       │        lib/backend/types.ts  (契约)          │
+                       │        backend/types.ts  (契约)              │
                        │  capabilities() · limits() · run() · cancel()│
                        └───────┬───────────────────────┬─────────────┘
                     Web 实现   │                       │  Desktop 实现
@@ -74,7 +74,7 @@ native  → core, ports, rayon, tokio?         只允许这里出现 fs/subproce
 src-tauri → native, tauri                    只允许出现 Tauri API
 ```
 
-`core` 的边界用 CI 强制：`scripts/check-core-boundary.mjs` 在 `crates/core/src/**` 里 grep `rayon|std::fs|std::net|std::thread|cfg\(target_`, 命中即 fail。这条规则比口头约定有用得多。
+`core` 的边界用 CI 强制：`scripts/checks/check-core-boundary.mjs` 在 `crates/core/src/**` 里 grep `rayon|std::fs|std::net|std::thread|cfg\(target_`, 命中即 fail。这条规则比口头约定有用得多。
 
 ### 2.2 为什么 `ports` 独立成 crate 而不是 `core` 的子模块
 
@@ -156,7 +156,7 @@ Web 端「超限」= 拒绝执行 + 明确文案，**不做「先试试看」**�
 
 ### 4.1 三个约束
 
-1. `features/**` 只能 `import { backend } from '@/lib/backend'`，禁止 import 任何 `@tauri-apps/*` 或 `wasm` 模块（CI 用 `scripts/check-no-branching.mjs` 拦截）。
+1. `features/**` 通过 `@/backend` 的统一接口调用平台能力，禁止直接导入 `@tauri-apps/*` 或 WASM 模块（CI 用 `scripts/checks/check-no-branching.mjs` 拦截）。
 2. 差异化只能通过**数据**表达：`capabilities()` 返回的对象决定 UI 渲染什么按钮、显示什么提示、给什么阈值。
 3. 同一个 UI 组件在两端渲染同一棵 DOM，只是某些按钮 `disabled` 且旁边挂 `LimitNotice`。
 
@@ -193,7 +193,7 @@ Web 端「超限」= 拒绝执行 + 明确文案，**不做「先试试看」**�
 
 ### 5.1 wasm 加载策略（必须在 Phase 2 验证）
 
-`wasm-bindgen --target web` 生成的 `__wbg_init` 本身会在 MIME 不符时回退（内部先 `instantiateStreaming`，失败再 `fetch → arrayBuffer → WebAssembly.instantiate`）。我们的 `src/lib/backend/web/wasmLoader.ts` 仍然**自己实现一遍**显式逻辑，不依赖生成代码的隐式行为：
+`wasm-bindgen --target web` 生成的 `__wbg_init` 本身会在 MIME 不符时回退（内部先 `instantiateStreaming`，失败再 `fetch → arrayBuffer → WebAssembly.instantiate`）。我们的 `src/backend/web/wasmLoader.ts` 仍然**自己实现一遍**显式逻辑，不依赖生成代码的隐式行为：
 
 ```
 1. 若 (window.crossOriginIsolated 无关) → try WebAssembly.instantiateStreaming(fetch(url), imports)
@@ -235,94 +235,19 @@ B 的降级判定不是猜的，是 `capabilities().video` 里 `decoders/encoder
 
 ---
 
-## 7. 目录树（完整，Phase 1 起逐步填满）
+## 7. 项目结构
 
-```
-media-toolbox/
-├── Cargo.toml                       # [workspace] members = crates/*
-├── Cargo.lock                       # 应用仓库，提交
-├── rust-toolchain.toml              # channel = "stable", targets = ["wasm32-unknown-unknown"]
-├── package.json / package-lock.json
-├── vite.config.ts                   # base=VITE_BASE, hash 路由, 分包 manualChunks
-├── tsconfig.json / tsconfig.node.json
-├── index.html
-├── .gitignore                       # target/ dist/ pkg/ *.wasm node_modules/ sidecar 二进制
-├── LICENSE                          # MIT（自有代码）
-├── README.md
-├── THIRD_PARTY_NOTICES.md
-├── .cargo/config.toml               # wasm32 rustflags（不启用 threads/atomics）
-├── crates/
-│   ├── ports/
-│   │   ├── Cargo.toml
-│   │   └── src/{lib.rs, source.rs, sink.rs, progress.rs, cancel.rs, parallel.rs, codec.rs, limits.rs, error.rs}
-│   ├── core/
-│   │   ├── Cargo.toml
-│   │   └── src/
-│   │       ├── lib.rs
-│   │       ├── common/{mod.rs, error.rs, fmt.rs, hash.rs, math.rs}
-│   │       ├── image/{mod.rs, decode.rs, encode.rs, resize.rs, colorops.rs, geometry.rs, exif.rs, params.rs}
-│   │       ├── color/{mod.rs, space.rs, lut.rs}
-│   │       ├── pdf/{mod.rs, pages.rs, merge.rs, split.rs, rotate.rs, extract.rs}
-│   │       ├── video/{mod.rs, args.rs, progress.rs, meta.rs}   # 纯函数：argv 构造/进度换算/元数据解析
-│   │       └── office/{mod.rs, docx_read.rs, pdf_emit.rs}
-│   ├── wasm/
-│   │   ├── Cargo.toml               # crate-type = ["cdylib","rlib"]
-│   │   └── src/{lib.rs, parallel.rs, progress.rs, cancel.rs, convert.rs}
-│   └── native/
-│       ├── Cargo.toml
-│       └── src/{lib.rs, parallel.rs, source.rs, sink.rs, progress.rs, cancel.rs, process.rs, ffprobe.rs, tempdir.rs}
-├── src-tauri/
-│   ├── Cargo.toml
-│   ├── build.rs
-│   ├── tauri.conf.json              # bundle.externalBin, resources, macOS min version
-│   ├── capabilities/default.json
-│   ├── icons/
-│   ├── sidecar/README.md            # 说明二进制从哪来，二进制本身 .gitignore
-│   └── src/{main.rs, lib.rs, commands/{mod.rs, image.rs, video.rs, pdf.rs, office.rs, probe.rs}, sidecar.rs, progress.rs, cancel.rs, menu.rs, fsx.rs}
-├── src/
-│   ├── main.tsx / App.tsx / router.tsx
-│   ├── lib/
-│   │   ├── backend/{types.ts, capabilities.ts, index.ts,
-│   │   │           web/{webBackend.ts, workerClient.ts, wasmLoader.ts, webcodecs.ts, mux.ts},
-│   │   │           desktop/{desktopBackend.ts, invoke.ts}}
-│   │   ├── format.ts / idb.ts / errors.ts / downloads.ts
-│   ├── workers/{protocol.ts, image.worker.ts, pdf.worker.ts, video.worker.ts}
-│   ├── features/
-│   │   ├── image/{ImagePage.tsx, CompressPanel.tsx, ResultCompare.tsx}
-│   │   ├── pdf/{PdfPage.tsx, RenderPanel.tsx, EditPanel.tsx}
-│   │   ├── video/{VideoPage.tsx, TranscodePanel.tsx}
-│   │   ├── documents/{DocumentsPage.tsx}
-│   │   ├── help/{CapabilitiesPage.tsx, LimitsPage.tsx}
-│   │   └── settings/{SettingsPage.tsx}
-│   ├── components/{Layout.tsx, DropZone.tsx, QueuePanel.tsx, TaskCard.tsx, ProgressBar.tsx,
-│   │              LimitNotice.tsx, CapabilityBadge.tsx, PreviewCompare.tsx, ErrorBanner.tsx, DesktopCta.tsx}
-│   ├── store/{queue.ts, settings.ts, recent.ts, capabilities.ts}
-│   ├── styles/{global.css, theme.css}
-│   └── sw.ts
-├── public/
-│   ├── CNAME                        # media-toolbox.lucky845.top
-│   ├── 404.html
-│   ├── robots.txt                   # 全站 disallow？不：允许，但无 sitemap 也可
-│   ├── icons/
-│   └── fonts/                       # 子集化 CJK woff2（构建期生成，产物 .gitignore，仅保留 LICENSE）
-├── scripts/
-│   ├── build-wasm.mjs               # cargo build → wasm-bindgen → wasm-opt → 体积报告
-│   ├── check-budget.mjs             # dist 体积预算闸门
-│   ├── check-external-domains.mjs   # 扫描 dist 里的外链域名
-│   ├── check-core-boundary.mjs      # core 里禁止 rayon/fs/thread
-│   ├── check-no-branching.mjs       # features/ 里禁止 import @tauri-apps
-│   ├── fetch-sidecars.mjs           # 构建期拉 FFmpeg/LibreOffice，带校验和
-│   └── subset-fonts.mjs             # Noto Sans SC → 子集 woff2
-├── tests/
-│   ├── protocol.test.ts             # Worker 消息协议
-│   ├── limits.test.ts               # 阈值与降级
-│   ├── backend.contract.test.ts     # 同一 Backend 契约跑两个 mock 实现
-│   └── fixtures/                    # 小样本图（≤ 64 KB，可进 git）
-├── docs/{ARCHITECTURE.md, CONTRACTS.md, OWNERSHIP.md, BUDGET.md, CI.md, COMPATIBILITY.md, benchmarks.md, PLAN.md}
-└── .github/workflows/{ci.yml, deploy-pages.yml, release-desktop.yml}
-```
+仓库目录与本地命令见 [README 的项目结构](../README.md#项目结构)和[测试](../README.md#测试)。
 
-`dist/`、`crates/wasm/pkg/`、`*.wasm`、`src-tauri/sidecar/*` 全部 `.gitignore`；Web 侧 wasm 由 CI 在构建期从**源码**编译并拷进 `dist`，不进仓库、不下载 Release、不引 CDN。
+页面通过 `src/backend/` 调用 Web 或桌面实现。浏览器通过 `src/backend/web/workers/` 调用 `crates/wasm/`，桌面端通过 `src-tauri/src/commands/` 调用共享核心和原生适配层。`scripts/build/` 从源码构建 WASM，生成的二进制随站点部署。
+
+### 桌面 Rust 代码
+
+`src-tauri/src/main.rs` 启动桌面程序，`lib.rs` 配置插件、窗口事件和 IPC 命令注册。`commands/` 中的 `capabilities.rs`、`files.rs` 和 `tasks.rs` 分别提供桌面能力、文件预览和另存为、任务取消的入口。
+
+媒体命令按图片、视频、PDF 和 Office 组织。视频目录包含 `probe.rs`、`transcode.rs` 和 `output.rs`，分别负责媒体探测、转码与进度、临时文件与结果写入。PDF 的 `operations.rs` 负责调用共享核心和保存产物，Office 的 `convert.rs` 负责 LibreOffice 的临时目录和结果写入。这三个目录的测试各自放在 `tests.rs`。
+
+`src-tauri/src/sidecar/` 管理外部程序，`paths.rs` 查找可执行文件，`mod.rs` 探测版本、编解码器和许可证信息。
 
 ---
 

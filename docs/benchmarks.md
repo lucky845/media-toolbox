@@ -67,7 +67,7 @@ Rust 标准库不承诺跨平台浮点函数结果一致。
 
 ## B1. 图片缩放：Rust(wasm) vs Rust(native) vs TS(OffscreenCanvas)
 
-**已测（native vs wasm 同一份 Rust，2026-11-26）**。`scripts/benchmark.mjs` 生成 12 MP
+**已测（native vs wasm 同一份 Rust，2026-11-26）**。`scripts/verify/benchmark.mjs` 生成 12 MP
 `testsrc2` 图（4000×3000，PNG 输入），同一组参数缩放到 1600×1200 / lanczos3 / PNG 输出，
 native 与 wasm 各跑 3 次取中位数。原始数据在 `docs/benchmark-results.json`。
 
@@ -124,7 +124,7 @@ AVIF 编码器不存在于 wasm 包中，无对象可测。Web 默认关闭 `avi
 
 **[部分已测：双端一致性 3/3 逐字节相等；100 页耗时未测]**
 
-`scripts/run-pdf-conformance.mjs` + `scripts/wasm-pdf-harness.mjs` 让 native 与 wasm 跑
+`scripts/verify/run-pdf-conformance.mjs` + `scripts/verify/wasm-pdf-harness.mjs` 让 native 与 wasm 跑
 同一份 `media-core` PDF 纯函数，3 个用例（rotate 90° / split / merge）输出逐字节相等
 （blake3 一致）。这验证了「PDF 结构操作放 Rust、两端同源码」的架构选择成立。
 
@@ -151,7 +151,7 @@ AVIF 编码器不存在于 wasm 包中，无对象可测。Web 默认关闭 `avi
 
 ## 已测：构建体积（每次构建自动更新）
 
-由 `scripts/build-wasm.mjs` 写入 [`docs/wasm-size.json`](wasm-size.json)：
+由 `scripts/build/build-wasm.mjs` 写入 [`docs/wasm-size.json`](wasm-size.json)：
 
 | 包 | 原始 | gzip | brotli |
 |---|---|---|---|

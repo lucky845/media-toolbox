@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { fallbackMessage, formatBytes, codeOf, isToolError, messageOf } from '../src/lib/errors';
-import type { ErrorCode, ToolError } from '../src/lib/backend/types';
+import { fallbackMessage, formatBytes, codeOf, isToolError, messageOf } from '../src/shared/errors';
+import type { ErrorCode, ToolError } from '../src/backend/types';
 
 describe('错误处理', () => {
   it('每个错误码都有中文兜底文案', () => {

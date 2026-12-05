@@ -1,0 +1,89 @@
+/* ---- 进度条（图纸标度带）---- */
+.progress {
+  height: 6px;
+  background: var(--line-soft);
+  border: 1px solid var(--line);
+  border-radius: 0;
+  overflow: hidden;
+}
+.progress > div {
+  height: 100%;
+  background: var(--cyan);
+  box-shadow: 0 0 8px var(--cyan-dim);
+  transition: width 0.18s ease;
+}
+.progress > .progress-complete {
+  transition: none;
+  animation: progress-complete 0.24s ease-out;
+}
+@keyframes progress-complete {
+  from { width: var(--progress-from); }
+  to { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .progress > div { transition: none; }
+  .progress > .progress-complete { animation: none; }
+}
+
+/* ---- 任务卡（图纸网格单元）---- */
+.task {
+  border: 1px solid var(--line);
+  border-radius: 2px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+  background: var(--panel-2);
+  position: relative;
+}
+.task::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--line);
+}
+.task.succeeded::before {
+  background: var(--cyan);
+}
+.task.failed::before {
+  background: var(--danger);
+}
+.task.running::before {
+  background: var(--amber);
+}
+.task.cancelled::before {
+  background: var(--dim);
+}
+
+.queue-feedback:not(:empty) { margin-bottom: 12px; }
+.queue-feedback:empty { margin: 0; }
+.queue-remove-dialog { width: min(28rem, calc(100% - 32px)); margin: auto; padding: 22px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.queue-remove-dialog:modal { overscroll-behavior: contain; }
+.queue-remove-dialog::backdrop { background: rgba(0, 0, 0, .62); overflow: hidden; overscroll-behavior: contain; }
+.queue-remove-dialog .row { justify-content: end; margin-top: 18px; }
+
+.activity-nav { display: flex; gap: 6px; border-bottom: 1px solid var(--line); }
+.activity-nav a { padding: 8px 12px; color: var(--soft); border-bottom: 2px solid transparent; }
+.activity-nav a[aria-current='page'] { color: var(--cyan); border-bottom-color: var(--cyan); text-decoration: none; }
+
+.activity-section h3 { margin: 0; color: var(--ink); font-size: .96rem; font-weight: 650; overflow-wrap: anywhere; }
+
+.activity-empty { text-align: center; padding-block: 42px; }
+.activity-history-header { display: flex; align-items: start; justify-content: space-between; gap: 18px; }
+.activity-history-list { display: grid; gap: 8px; list-style: none; margin: 16px 0 0; padding: 0; }
+.activity-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--line-soft); border-radius: 8px; }
+.activity-history-meta { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 5px; }
+.activity-outcome { font-size: .8rem; color: var(--soft); }
+.activity-outcome[data-outcome='succeeded'] { color: var(--ok); }
+.activity-outcome[data-outcome='failed'] { color: var(--danger); }
+.activity-dialog { width: min(28rem, calc(100% - 32px)); margin: auto; padding: 22px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.activity-dialog:modal { overscroll-behavior: contain; }
+.activity-dialog::backdrop { background: rgba(0, 0, 0, .62); overflow: hidden; overscroll-behavior: contain; }
+.activity-dialog h2 { margin-bottom: 8px; }
+.activity-dialog-actions { display: flex; justify-content: end; gap: 8px; margin-top: 22px; }
+
+@media (max-width: 680px) {
+  .activity-history-list li { grid-template-columns: minmax(0, 1fr) auto; }
+  .activity-history-list li > .ghost { grid-column: 1 / -1; justify-self: start; }
+}

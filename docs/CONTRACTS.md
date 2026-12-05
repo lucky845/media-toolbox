@@ -317,7 +317,7 @@ cancel_task(task_id)
 
 ---
 
-## 5. 前端 Backend 接口（`src/lib/backend/types.ts`）
+## 5. 前端 Backend 接口（`src/backend/types.ts`）
 
 ```ts
 export interface Backend {
@@ -399,7 +399,7 @@ export interface InputRef {
 
 ---
 
-## 6. Worker 消息协议（`src/workers/protocol.ts`）
+## 6. Worker 消息协议（`src/backend/web/workers/protocol.ts`）
 
 **传输**：`postMessage`，`Transferable` 用于输入/输出 `ArrayBuffer`，避免结构化克隆的额外复制。
 
@@ -523,6 +523,6 @@ export interface RecentTask {
 ## 11. 契约变更流程
 
 1. 改本文 + 改 Rust 类型（`serde` 表示）；
-2. `scripts/gen-types.mjs` 重新生成 `src/lib/backend/generated.ts`；
+2. `scripts/gen-types.mjs` 重新生成 `src/backend/generated.ts`；
 3. `tests/backend.contract.test.ts` 必须仍通过（它对两个 mock 实现跑同一套断言）；
 4. 破坏性变更升 `contractVersion` 到 2，并在 `docs/PLAN.md` 记一条迁移说明。

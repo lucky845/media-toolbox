@@ -1,13 +1,13 @@
 import { useCallback, useRef, useState } from 'react';
-import { DropZone } from '../../components/DropZone';
-import { ErrorBanner } from '../../components/ErrorBanner';
-import { DesktopCta, LimitNotice } from '../../components/LimitNotice';
-import { ProgressBar } from '../../components/ProgressBar';
-import { getBackend } from '../../lib/backend';
-import { submitTask, useQueue, useTaskProgress } from '../../store/queue';
-import { DESKTOP_RELEASE_URL, formatBytes } from '../../lib/errors';
-import type { InputRef, TaskPayload, ToolError, VideoProbeResult } from '../../lib/backend/types';
-import { useCapabilities } from '../../store/capabilities';
+import { DropZone } from '@/components/DropZone';
+import { ErrorBanner } from '@/components/ErrorBanner';
+import { DesktopCta, LimitNotice } from '@/components/LimitNotice';
+import { ProgressBar } from '@/components/tasks/ProgressBar';
+import { getBackend } from '@/backend';
+import { submitTask, useQueue, useTaskProgress } from '@/state/queue';
+import { DESKTOP_RELEASE_URL, formatBytes } from '@/shared/errors';
+import type { InputRef, TaskPayload, ToolError, VideoProbeResult } from '@/backend/types';
+import { useCapabilities } from '@/state/capabilities';
 import { buildParams, defaultForm, describeParams, formatDuration, type VideoFormState } from './videoForm';
 
 const BROWSER_INPUT = '.mp4';

@@ -56,7 +56,7 @@
 | 音频（Web） | **TS（WebCodecs AudioEncoder/Decoder）** | 同编码器理由 | — |
 | 桌面 FFmpeg 子进程管理 | **Rust（`crates/native`）** | 进程/管道/信号是 OS 能力 | `native::process` |
 | 桌面 ffprobe 调用 | **Rust** | 同上 | `native::ffprobe` |
-| 桌面硬件编码探测 | **Rust** | 调 ffmpeg `-encoders` + 平台 API | `tauri::commands::probe` |
+| 桌面硬件编码探测 | **Rust** | 调 ffmpeg `-encoders` + 平台 API | `src-tauri/src/sidecar/` |
 | 预览播放器 | **TS** | `<video>` 元素 / `MediaSource` | `features/video` |
 | 取消视频任务（Web） | **TS** | `worker.terminate()`；WebCodecs 侧要 `close()` 所有 `VideoFrame` | `webcodecs.ts` |
 
@@ -118,10 +118,10 @@
 
 | 坏味道 | 防线 | 失败表现 |
 |---|---|---|
-| 为「全 Rust」在 wasm 里重写 WebCodecs 或手写 MP4 muxer | 人工评审 + 本文表格；`scripts/check-budget.mjs` 的 wasm 体积闸门会先炸 | 体积超阈值 |
-| 为省事把像素循环写进 TS Worker（导致两壳两份实现） | `scripts/check-core-boundary.mjs`（core 边界）+ 代码评审：任何 `for (let i = 0; i < w*h*4; i++)` 出现在 `src/worker*/**` 都需在 PR 里引用本文条目 | review 拒绝 |
-| `core` 里 `use rayon` / `cfg(target_arch)` | `scripts/check-core-boundary.mjs` 直接 fail | CI 红 |
-| `features/**` 里 `if (isTauri)` / `import '@tauri-apps'` | `scripts/check-no-branching.mjs` 直接 fail | CI 红 |
+| 为「全 Rust」在 wasm 里重写 WebCodecs 或手写 MP4 muxer | 人工评审 + 本文表格；`scripts/checks/check-budget.mjs` 的 wasm 体积闸门会先炸 | 体积超阈值 |
+| 为省事把像素循环写进 TS Worker（导致两壳两份实现） | `scripts/checks/check-core-boundary.mjs`（core 边界）+ 代码评审：任何 `for (let i = 0; i < w*h*4; i++)` 出现在 `src/worker*/**` 都需在 PR 里引用本文条目 | review 拒绝 |
+| `core` 里 `use rayon` / `cfg(target_arch)` | `scripts/checks/check-core-boundary.mjs` 直接 fail | CI 红 |
+| `features/**` 里 `if (isTauri)` / `import '@tauri-apps'` | `scripts/checks/check-no-branching.mjs` 直接 fail | CI 红 |
 
 ---
 
@@ -129,7 +129,7 @@
 
 归属表的调整以**实测**为依据，不凭直觉改。新增或改动热点逻辑时：
 
-1. 跑 `node scripts/benchmark.mjs`，结果写入 [`benchmark-results.json`](benchmark-results.json)。
+1. 跑 `node scripts/verify/benchmark.mjs`，结果写入 [`benchmark-results.json`](benchmark-results.json)。
 2. 在 [`benchmarks.md`](benchmarks.md) 记录：用例 / 环境（机型 + 浏览器版本 + wasm 构建配置）/
    3 次原始数据 / 中位数 / 结论 / 是否改变归属表。
 

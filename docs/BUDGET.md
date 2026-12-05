@@ -10,7 +10,7 @@
 | 产物 | 原始 | gzip | brotli | 来源 | 何时下载 |
 |---|---|---|---|---|---|
 | 外壳 JS（React 19 + ReactDOM + router + zustand） | 约 190 KB | 约 62 KB | 约 52 KB **[推算]** | Vite build | 首屏 |
-| 应用代码（features/store/components 拆包） | 约 220 KB | 约 70 KB | 约 58 KB **[推算]** | Vite build | 首屏 + 按路由懒加载 |
+| 应用代码（features/state/components 拆包） | 约 220 KB | 约 70 KB | 约 58 KB **[推算]** | Vite build | 首屏 + 按路由懒加载 |
 | CSS | 约 45 KB | 约 9 KB | 约 7 KB **[推算]** | Vite build | 首屏 |
 | `index.html` + manifest + 图标 | 约 30 KB | 约 12 KB | — **[推算]** | 手写 | 首屏 |
 | **`core-image.wasm`**（image+color，JPEG/PNG/WebP/GIF/BMP/TIFF/QOI/ICO） | **1208 KB [v0.2.3 实测]** | **419 KB [v0.2.3 实测]** | **326 KB [v0.2.3 实测]** | `crates/wasm --features image`，启用 QOI/ICO | 进入图片页时 |
@@ -111,7 +111,7 @@ Pages 全站 `Cache-Control: max-age=600`（10 分钟）**[实测]**，也就是
 
 ---
 
-## 4. CI 体积闸门（`scripts/check-budget.mjs` 的阈值）
+## 4. CI 体积闸门（`scripts/checks/check-budget.mjs` 的阈值）
 
 | 项 | 阈值 | 超了怎么办 |
 |---|---|---|
@@ -170,4 +170,4 @@ Pages 全站 `Cache-Control: max-age=600`（10 分钟）**[实测]**，也就是
 4. 中文字体子集是否能把 1.27 MB 再压（按 Unicode 区段 + 按实际用到的字符两级子集）。
 5. `vite build` 后的首屏关键路径实际大小（`manualChunks` 策略的效果）。
 
-每项测完把 **[待测]** 改成 **[实测]** 并更新本文；`scripts/check-budget.mjs` 的阈值同步调整一次，之后锁死。
+每项测完把 **[待测]** 改成 **[实测]** 并更新本文；`scripts/checks/check-budget.mjs` 的阈值同步调整一次，之后锁死。
