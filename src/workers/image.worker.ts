@@ -168,6 +168,11 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
         const meta = JSON.parse(glue.probe_image_meta(input)) as ImageMeta;
         send({ v: PROTOCOL_VERSION, type: 'probed', taskId, meta });
 
+        // 让出事件循环：process_image 是不可中断的同步调用，worker 事件循环会被
+        // 整段流水线阻塞，主线程已排队的 cancel 消息将无法派发。这里让出一次，
+        // 使取消能在流水线启动前被观察到，从而优雅停止并保留 worker 供后续复用。
+        await new Promise<void>((resolve) => setTimeout(resolve, 0));
+
         if (cancelRequested) {
           send({ v: PROTOCOL_VERSION, type: 'cancelled', taskId });
           return;
@@ -200,6 +205,13 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
 
         const stem = msg.inputName.replace(/\.[^.]+$/, '') || 'output';
         const outputName = glue.make_output_name(stem, paramsJson, encodeJson);
+
+        // 流水线不可中断：若取消请求在流水线期间到达，报告取消而非结果，
+        // 避免「用户已取消却拿到成功结果」的静默错误。
+        if (cancelRequested) {
+          send({ v: PROTOCOL_VERSION, type: 'cancelled', taskId });
+          return;
+        }
 
         send(
           { v: PROTOCOL_VERSION, type: 'done', taskId, output, outputName, meta: resultMeta },

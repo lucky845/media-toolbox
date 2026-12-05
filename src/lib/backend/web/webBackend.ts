@@ -1,7 +1,8 @@
 // Web 后端：Worker + wasm。
 //
 // 关键设计：
-//  - **每次 run 独占一个 worker 生命周期中的任务**，取消 = terminate。
+//  - **图片任务独占一个 worker**；取消优先走软取消（给 worker 一个在检查点停下的
+//    机会），未在宽限期内响应则回退 terminate。
 //  - 保留一个「空闲 worker」复用，减少每次任务的 30–80 ms 启动开销。
 //  - 所有 URL 都经 `import.meta.env.BASE_URL` 拼接（规格 §16）。
 
@@ -41,11 +42,23 @@ interface PendingTask {
   onProgress: (p: Progress) => void;
   onLog?: (e: LogEntry) => void;
   settled: boolean;
+  /** 软取消宽限期定时器；worker 在宽限期内回送 cancelled 时清除 */
+  cancelTimer?: number;
 }
 
 const cancelled: ToolError = {
   code: 'CANCELLED', message: '已取消', retryable: false, desktopHint: false,
 };
+
+/**
+ * 软取消宽限期（毫秒）。
+ *
+ * `process_image` 是不可中断的同步调用，worker 事件循环在整段流水线期间被阻塞，
+ * 主线程无法在流水线进行中确认取消。优先向 worker 发送 cancel 消息，给其一个在
+ * 检查点停下的机会；若在宽限期内没有回送 cancelled，说明已进入流水线，回退硬取消
+ * （terminate 重建），保证取消始终有界、及时。
+ */
+const CANCEL_GRACE_MS = 250;
 
 export class WebBackend implements Backend_ {
   readonly kind = 'web' as const;
@@ -165,6 +178,10 @@ export class WebBackend implements Backend_ {
     this.rejectInit?.(error);
     this.rejectInit = null;
     for (const pending of this.pending.values()) {
+      if (pending.cancelTimer) {
+        clearTimeout(pending.cancelTimer);
+        pending.cancelTimer = undefined;
+      }
       if (!pending.settled) {
         pending.settled = true;
         pending.reject(error);
@@ -175,6 +192,13 @@ export class WebBackend implements Backend_ {
       clearTimeout(probe.timer);
       this.probes.delete(id);
       probe.reject(error);
+    }
+  }
+
+  private clearCancelTimer(p: PendingTask): void {
+    if (p.cancelTimer) {
+      clearTimeout(p.cancelTimer);
+      p.cancelTimer = undefined;
     }
   }
 
@@ -202,6 +226,7 @@ export class WebBackend implements Backend_ {
       case 'done': {
         const p = this.pending.get(m.taskId);
         if (!p || p.settled) return;
+        this.clearCancelTimer(p);
         p.settled = true;
         this.pending.delete(m.taskId);
         if (!m.outputName) {
@@ -223,6 +248,7 @@ export class WebBackend implements Backend_ {
       case 'cancelled': {
         const p = this.pending.get(m.taskId);
         if (!p || p.settled) return;
+        this.clearCancelTimer(p);
         p.settled = true;
         this.pending.delete(m.taskId);
         p.reject({
@@ -245,6 +271,7 @@ export class WebBackend implements Backend_ {
         }
         const p = this.pending.get(m.taskId);
         if (!p || p.settled) return;
+        this.clearCancelTimer(p);
         p.settled = true;
         this.pending.delete(m.taskId);
         p.reject(m.error);
@@ -436,8 +463,29 @@ export class WebBackend implements Backend_ {
   }
 
   cancel(taskId: string): void {
-    // 硬取消会终止共享 worker，同时拒绝受其生命周期影响的任务与探测。
-    if (this.pending.has(taskId)) this.stopWorker(cancelled);
+    const p = this.pending.get(taskId);
+    if (!p || p.settled) return;
+
+    // 优先软取消：向 worker 发送 cancel 消息，给其一个在检查点（探测后、流水线前）
+    // 停下的机会，保留 worker 供后续任务复用，避免每次取消都重建 wasm。
+    // process_image 是不可中断的同步调用：若宽限期内没有回送 cancelled，说明已
+    // 进入流水线，回退硬取消（terminate 重建），保证取消有界、及时。
+    const w = this.worker;
+    if (w) {
+      try {
+        w.postMessage({ v: PROTOCOL_VERSION, type: 'cancel', taskId } satisfies ToWorker);
+      } catch {
+        this.stopWorker(cancelled);
+        return;
+      }
+      p.cancelTimer = window.setTimeout(() => {
+        if (this.pending.get(taskId) === p && !p.settled) {
+          this.stopWorker(cancelled);
+        }
+      }, CANCEL_GRACE_MS);
+    } else {
+      this.stopWorker(cancelled);
+    }
   }
 
   /** 探测单张图（不入队） */
