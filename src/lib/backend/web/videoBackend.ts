@@ -218,6 +218,18 @@ export async function videoCodecSupport(): Promise<{ decoders: string[]; encoder
   return { decoders, encoders };
 }
 
+/**
+ * 本环境**真实可用**的视频引擎（纯函数，供 capabilities() 使用）。
+ *
+ * 契约里预留了 `ffmpeg-wasm` 枚举，但它尚未接线（见 docs/ARCHITECTURE.md D6 与
+ * docs/CAPABILITIES.md：计划中、需用户手动点击下载，当前未实现）。能力探测必须只报
+ * 跑得通的引擎——否则诊断信息会把一个不存在的引擎报成「可用」，用户会误以为支持。
+ * 因此这里只声明已实现的 WebCodecs。
+ */
+export function webVideoEngines(videoEncoder: boolean, videoDecoder: boolean): ('webcodecs')[] {
+  return videoEncoder && videoDecoder ? ['webcodecs'] : [];
+}
+
 function probe(file: File): Promise<VideoProbeResult> {
   return parseMp4(file).then(({ movie, video, audio }) => {
     const durationSec = movie.timescale > 0 ? movie.duration / movie.timescale : 0;

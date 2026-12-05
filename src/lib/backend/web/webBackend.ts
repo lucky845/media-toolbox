@@ -7,7 +7,7 @@
 
 import { wasmPairUrls } from './wasmPairUrls';
 import { warmWasm } from './wasmLoader';
-import { getVideoBackend, videoCodecSupport } from './videoBackend';
+import { getVideoBackend, videoCodecSupport, webVideoEngines } from './videoBackend';
 import { getDocBackend } from './docBackend';
 import type { VideoProbeResult } from '../types';
 import {
@@ -327,7 +327,7 @@ export class WebBackend implements Backend_ {
       },
       video: {
         available: videoEncoder && videoDecoder,
-        engines: videoEncoder && videoDecoder ? ['webcodecs', 'ffmpeg-wasm'] : ['ffmpeg-wasm'],
+        engines: webVideoEngines(videoEncoder, videoDecoder),
         decoders: codecs.decoders,
         encoders: codecs.encoders,
         hardwareEncoder: false,
