@@ -26,13 +26,40 @@ function wasmUrls(): { glue: string; wasm: string } {
   return wasmPairUrls('doc');
 }
 
+const CANCELLED: ToolError = {
+  code: 'CANCELLED', message: '已取消', retryable: false, desktopHint: false,
+};
+
+function workerError(code: 'INTERNAL' | 'WASM_LOAD_FAILED', message: string, cause?: unknown): ToolError {
+  return {
+    code,
+    message: cause instanceof Error && cause.message ? `${message}：${cause.message}` : message,
+    retryable: true,
+    desktopHint: false,
+  };
+}
+
+async function waitForPreparation<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: () => void = () => {};
+  const cancelled = new Promise<never>((_, reject) => {
+    onAbort = () => reject(CANCELLED);
+    signal.addEventListener('abort', onAbort, { once: true });
+    if (signal.aborted) onAbort();
+  });
+  try {
+    return await Promise.race([work, cancelled]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
+}
+
 interface Pending {
   resolve: (r: TaskResult) => void;
   reject: (e: ToolError) => void;
   onProgress: RunOptions['onProgress'];
   onLog?: RunOptions['onLog'];
   outputName: string;
-  settled: boolean;
+  cleanup: () => void;
 }
 
 // Keep the Web PDF merge limits aligned with media_ports::Limits::WEB.
@@ -90,49 +117,74 @@ export class DocBackend implements Backend {
   private pending = new Map<string, Pending>();
   private probes = new Map<string, { resolve: (meta: unknown) => void; reject: (error: unknown) => void }>();
 
-  private ensureWorker(): Worker {
-    if (this.worker) return this.worker;
-    const w = new Worker(new URL('./workers/doc.worker.ts', import.meta.url), {
-      type: 'module',
-      name: 'media-doc',
-    });
-    w.onmessage = (ev: MessageEvent<FromWorker>) => this.onMessage(ev.data);
-    const { glue, wasm } = wasmUrls();
-    w.postMessage({ v: PROTOCOL_VERSION, type: 'init', glueUrl: glue, wasmUrl: wasm } as ToWorker);
-    this.worker = w;
-    return w;
-  }
+  private rejectInit: ((error: ToolError) => void) | null = null;
 
   private init(): Promise<void> {
     if (this.ready) return Promise.resolve();
     if (this.initPromise) return this.initPromise;
-    this.initPromise = new Promise<void>((resolve, reject) => {
-      const w = this.ensureWorker();
-      const orig = w.onmessage;
-      const timer = setTimeout(() => reject({
-        code: 'WASM_LOAD_FAILED',
-        message: '文档模块加载超时',
-        retryable: true,
-        desktopHint: false,
-      } satisfies ToolError), 30_000);
-      w.onmessage = (ev: MessageEvent<FromWorker>) => {
-        const m = ev.data;
-        if (m.type === 'ready') {
+
+    let worker: Worker;
+    try {
+      worker = new Worker(new URL('./workers/doc.worker.ts', import.meta.url), {
+        type: 'module',
+        name: 'media-doc',
+      });
+    } catch (error) {
+      return Promise.reject(workerError('WASM_LOAD_FAILED', '无法启动文档模块', error));
+    }
+    this.worker = worker;
+
+    const fail = (message: string) => {
+      if (this.worker !== worker) return;
+      this.resetWorker(workerError(this.ready ? 'INTERNAL' : 'WASM_LOAD_FAILED', message));
+    };
+    const initialization = new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => fail('文档模块加载超时'), 30_000);
+      this.rejectInit = (error) => {
+        clearTimeout(timer);
+        reject(error);
+      };
+      worker.onmessage = (event: MessageEvent<FromWorker>) => {
+        if (this.worker !== worker) return;
+        const message = event.data;
+        if (message.type === 'ready') {
           clearTimeout(timer);
           this.ready = true;
-          w.onmessage = orig;
-          resolve();
-        } else if (m.type === 'error' && m.taskId === 'init') {
-          clearTimeout(timer);
-          w.onmessage = orig;
+          this.rejectInit = null;
           this.initPromise = null;
-          reject(m.error);
+          resolve();
+        } else if (!this.ready && message.type === 'error' && message.taskId === 'init') {
+          this.resetWorker(message.error);
         } else {
-          this.onMessage(m);
+          this.onMessage(message);
         }
       };
     });
-    return this.initPromise;
+    this.initPromise = initialization;
+    worker.onerror = (event) => fail(event.message || '文档 Worker 发生错误');
+    worker.onmessageerror = () => fail('无法读取文档 Worker 的消息');
+    try {
+      const { glue, wasm } = wasmUrls();
+      worker.postMessage({ v: PROTOCOL_VERSION, type: 'init', glueUrl: glue, wasmUrl: wasm } satisfies ToWorker);
+    } catch (error) {
+      this.resetWorker(workerError('WASM_LOAD_FAILED', '无法初始化文档模块', error));
+    }
+    return initialization;
+  }
+
+  private resetWorker(error: ToolError): void {
+    const worker = this.worker;
+    this.worker = null;
+    this.ready = false;
+    this.initPromise = null;
+    this.rejectInit?.(error);
+    this.rejectInit = null;
+    worker?.terminate();
+    for (const probe of this.probes.values()) probe.reject(error);
+    for (const pending of this.pending.values()) {
+      pending.cleanup();
+      pending.reject(error);
+    }
   }
 
   private onMessage(m: FromWorker): void {
@@ -153,9 +205,8 @@ export class DocBackend implements Backend {
       }
       case 'done': {
         const p = this.pending.get(m.taskId);
-        if (!p || p.settled) return;
-        p.settled = true;
-        this.pending.delete(m.taskId);
+        if (!p) return;
+        p.cleanup();
         p.resolve({
           bytes: new Uint8Array(m.output),
           meta: m.meta,
@@ -167,7 +218,7 @@ export class DocBackend implements Backend {
       case 'error':
       case 'cancelled': {
         const error: ToolError = m.type === 'cancelled'
-          ? { code: 'CANCELLED', message: '已取消', retryable: false, desktopHint: false }
+          ? CANCELLED
           : m.error;
         const probe = this.probes.get(m.taskId);
         if (probe) {
@@ -175,9 +226,8 @@ export class DocBackend implements Backend {
           return;
         }
         const p = this.pending.get(m.taskId);
-        if (!p || p.settled) return;
-        p.settled = true;
-        this.pending.delete(m.taskId);
+        if (!p) return;
+        p.cleanup();
         p.reject(error);
         return;
       }
@@ -210,8 +260,8 @@ export class DocBackend implements Backend {
     if (ref.file) checkPdfBytes(ref.file.size);
     await this.init();
     const w = this.worker;
-    if (!w) throw new Error('worker 不可用');
     const buf = ref.file ? await ref.file.arrayBuffer() : new ArrayBuffer(0);
+    if (!w || this.worker !== w) throw workerError('INTERNAL', '读取文件期间文档 Worker 已停止');
     const taskId = `probe-${Math.random().toString(36).slice(2, 10)}`;
     return new Promise((resolve, reject) => {
       const cleanup = () => {
@@ -239,6 +289,7 @@ export class DocBackend implements Backend {
   }
 
   async run(task: TaskPayload, opts: RunOptions): Promise<TaskResult> {
+    if (opts.signal.aborted) throw CANCELLED;
     let files: File[];
     let payload: DocWorkerPayload;
     if (task.kind === 'pdf.merge') {
@@ -254,23 +305,31 @@ export class DocBackend implements Backend {
       payload = operation;
     }
 
-    await this.init();
-    const buffers = await Promise.all(files.map((file) => file.arrayBuffer()));
+    await waitForPreparation(this.init(), opts.signal);
+    if (opts.signal.aborted) throw CANCELLED;
     const w = this.worker;
-    if (!w) throw { code: 'WASM_LOAD_FAILED', message: 'Worker 不可用', retryable: true, desktopHint: false } satisfies ToolError;
+    const buffers = await waitForPreparation(
+      Promise.all(files.map((file) => file.arrayBuffer())), opts.signal,
+    );
+    if (opts.signal.aborted) throw CANCELLED;
+    if (!w || this.worker !== w) throw workerError('INTERNAL', '读取文件期间文档 Worker 已停止');
 
     return new Promise<TaskResult>((resolve, reject) => {
+      const onAbort = () => this.cancel(opts.taskId);
+      const cleanup = () => {
+        opts.signal.removeEventListener('abort', onAbort);
+        this.pending.delete(opts.taskId);
+      };
       const p: Pending = {
         resolve,
         reject,
         onProgress: opts.onProgress,
         onLog: opts.onLog,
         outputName: 'output.pdf',
-        settled: false,
+        cleanup,
       };
       this.pending.set(opts.taskId, p);
 
-      const onAbort = () => this.cancel(opts.taskId);
       opts.signal.addEventListener('abort', onAbort, { once: true });
 
       const msg: ToWorker = {
@@ -280,23 +339,21 @@ export class DocBackend implements Backend {
         inputs: buffers,
         payload,
       };
-      w.postMessage(msg, buffers);
+      try {
+        w.postMessage(msg, buffers);
+      } catch (error) {
+        cleanup();
+        reject(workerError('INTERNAL', '无法发送文档任务', error));
+      }
     });
   }
 
   cancel(taskId: string): void {
-    const p = this.pending.get(taskId);
-    if (p && !p.settled) {
-      p.settled = true;
-      this.pending.delete(taskId);
-      p.reject({ code: 'CANCELLED', message: '已取消', retryable: false, desktopHint: false });
-    }
-    if (this.worker) {
-      this.worker.terminate();
-      this.worker = null;
-      this.ready = false;
-      this.initPromise = null;
-    }
+    const pending = this.pending.get(taskId);
+    if (!pending) return;
+    pending.cleanup();
+    pending.reject(CANCELLED);
+    this.resetWorker(workerError('INTERNAL', '其他任务取消后文档 Worker 已停止，请重试'));
   }
 
   async pickFiles(accept: string, multiple: boolean): Promise<InputRef[]> {
@@ -340,14 +397,7 @@ export class DocBackend implements Backend {
   }
 
   dispose(): void {
-    if (this.worker) {
-      this.worker.postMessage({ v: PROTOCOL_VERSION, type: 'dispose' } as ToWorker);
-      this.worker.terminate();
-      this.worker = null;
-    }
-    this.ready = false;
-    this.initPromise = null;
-    this.pending.clear();
+    this.resetWorker(CANCELLED);
   }
 }
 
