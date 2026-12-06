@@ -9,6 +9,7 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const repo = resolve(import.meta.dirname, '../..');
 const base = 'http://localhost:4173';
@@ -26,6 +27,7 @@ const allScripts = [
   'offline',
   'mime-fallback',
   'sw-check',
+  'compatibility',
 ];
 const scripts = selected.length ? selected : allScripts;
 
@@ -51,22 +53,17 @@ async function isUp() {
 let server = null;
 
 function stopPreview() {
-  if (!server?.pid) return;
-  try {
-    process.kill(-server.pid);
-  } catch (error) {
-    if (error.code !== 'ESRCH') throw error;
-  }
+  server?.kill();
 }
 
 if (await isUp()) {
   console.log(`复用已有服务 ${base}`);
 } else {
   console.log(`启动 vite preview @ ${base} ...`);
-  server = spawn('npx', ['vite', 'preview', '--port', '4173', '--strictPort'], {
+  const vite = fileURLToPath(new URL('./bin/vite.js', import.meta.resolve('vite/package.json')));
+  server = spawn(process.execPath, [vite, 'preview', '--port', '4173', '--strictPort'], {
     cwd: repo,
     stdio: ['ignore', 'ignore', 'inherit'],
-    detached: true,
   });
   let up = false;
   for (let i = 0; i < 40; i++) {
@@ -97,11 +94,13 @@ for (const name of scripts) {
   });
   const ms = Date.now() - started;
   const pass = r.status === 0;
-  results.push({ name, pass, ms, output: (r.stdout + r.stderr).trim() });
+  results.push({ name, pass, ms, output: [r.stdout, r.stderr, r.error?.message].filter(Boolean).join('\n').trim() });
   console.log(pass ? `PASS (${(ms / 1000).toFixed(1)}s)` : `FAIL (${(ms / 1000).toFixed(1)}s, exit=${r.status})`);
   if (!pass) {
     // 失败的脚本输出完整贴出，便于定位（CI 日志里也能看到）
     console.log(`--- ${name} 输出 ---\n${results.at(-1).output}\n--- 结束 ---`);
+  } else if (name === 'compatibility') {
+    console.log(results.at(-1).output);
   }
 }
 

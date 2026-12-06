@@ -28,23 +28,14 @@
 
 | 功能 | Web（在线版） | 桌面版 | Web 侧的原因 / 限制原文 |
 |---|---|---|---|
-| 视频压缩（改 CRF/码率/分辨率/帧率） | ⚠️ WebCodecs 路线，≤200 MB 且 ≤5 min | ✅ 全格式、无上限（流式 + 子进程） | 无 COOP/COEP → 无 SharedArrayBuffer → wasm 不可能多线程；WebCodecs 是唯一现实路径 |
-| 容器输出 | ⚠️ MP4（H.264/HEVC 视浏览器）、WebM | ✅ 全部（MP4/MKV/MOV/WebM/AVI…） | mux 用 mp4-muxer / webm-muxer（MIT）；不手写 muxer |
-| 输入格式 | ⚠️ 取决于浏览器能解封装的容器 | ✅ 全部 | WebCodecs 不解封装，容器解析用 mp4box.js；MKV/MOV 等容器能力取决于浏览器 |
-| 编码器可选 | ⚠️ 浏览器提供的（通常 H.264/VP8/VP9/AV1，含硬件加速） | ✅ 硬件（VideoToolbox/NVENC/QSV/AMF/VAAPI）+ 软件 | 编码器由浏览器/OS 决定，我们不打包编码器 |
-| 音频 | ⚠️ Chrome/Edge 可用；Safari < 26 无 AudioEncoder | ✅ | Safari 26+ 才有 AudioEncoder，之前只能处理无声视频 |
-| HEVC | ⚠️ 不保证 | ✅（构建支持时） | 浏览器 HEVC 编码支持参差，UI 不承诺 |
-| GIF 导出 | ⚠️ 小尺寸短时长（走 canvas 逐帧） | ✅ FFmpeg palettegen/paletteuse | Web 端不打包 ffmpeg 时用 canvas，质量与速度都有限 |
-| 抽音频 | ⚠️ 仅容器内音轨直接提取（不重编码） | ✅ 任意格式/码率 | 重编码需要编码器 |
-| 封面帧 | ✅ | ✅ | Web 用 WebCodecs 解一帧，桌面用 ffmpeg |
-| 元数据 / 首帧预览 | ✅ 轻量（mp4box.js 解析头部） | ✅ ffprobe 全量 | Web 只解析需要的字段，不解析整棵树 |
-| 批量视频 | ❌ | ✅ | 浏览器内存与时长都撑不住 |
-| 可选降级：ffmpeg.wasm 单线程 | ❌ **尚未接线**（计划中：用户手动点击才下载，31 MB raw / 9.7 MB gzip） | — | 分包、GPL-2.0-or-later 声明常驻；绝不预取，否则单人吃掉月流量预算的 80%。能力探测不再宣称该引擎可用 |
+| 视频压缩（码率、分辨率、帧率） | ⚠️ WebCodecs，≤200 MiB 且 ≤5 分钟 | ✅ FFmpeg 直接读写文件 | 在线成品在内存中封装 |
+| 输入 | ⚠️ H.264 MP4 | ✅ FFmpeg 支持的本地格式 | mp4box.js 按样本索引分块读取 |
+| 输出 | ⚠️ MP4（H.264）或 WebM（优先 VP9，回退 VP8） | ✅ MP4（H.264）或 WebM（VP9） | Web 侧因浏览器配置而异；桌面 H.264 依赖可用的系统硬件编码器 |
+| 音轨 | ⚠️ MP4 输出可透传支持的 AAC 源音轨，WebM 无音轨 | ✅ 音轨经 FFmpeg 处理 | Web 侧使用码流透传，无需 `AudioEncoder` |
+| 元数据 | ✅ mp4box.js | ✅ ffprobe | 选择新文件会撤销对上次探测的等待 |
+| 队列 | ✅ 每次导入一段，可提交多项排队 | ✅ 同在线版 | 支持取消与重试 |
 
-**视频三路线裁决结论**（详见 `docs/ARCHITECTURE.md` §6）：
-- **A. WebCodecs + 宽松许可 muxer = Web 默认**。理由：包小（约 150 KB br）、无 GPL、硬件加速；代价是容器与编码器由浏览器决定。
-- **B. 单线程 ffmpeg.wasm = 可选降级（尚未接线）**，计划为用户点击才下载。理由：格式覆盖最全，但 9.7 MB gzip 且慢 5–20 倍；GPL 义务不可回避。当前能力探测只声明 WebCodecs。
-- **C. Tauri FFmpeg sidecar = 桌面唯一路径**。理由：全格式、硬件编码、流式大文件，三者都要原生进程。
+当前在线版只分发 WebCodecs 转码链，`ffmpeg.wasm` 尚未接入。[转码架构](ARCHITECTURE.md)
 
 ---
 
@@ -52,12 +43,12 @@
 
 | 功能 | Web（在线版） | 桌面版 | Web 侧的原因 / 限制原文 |
 |---|---|---|---|
-| PDF → 图片（DPI、页码范围、png/jpeg/webp） | ✅ ≤100 页 | ✅ 全页数、高 DPI、并行 | pdf.js 渲染（415 KB br），按页渲染 + 虚拟化 + 缓冲池回收 |
-| 长图拼接导出 | ✅ | ✅ | 受 canvas 最大尺寸限制（Chrome 约 16384 px 单边），超限自动分片 |
+| PDF → 图片（DPI、页码范围、png/jpeg/webp） | ✅ ≤100 页、≤200 DPI | ✅ ≤400 DPI，预览传输上限 64 MiB | pdf.js 按页渲染，复用桌面端预览源文件 |
+| 长图拼接导出 | ✅ | ✅ | 单边最多 16,384 px、总面积最多 4,000 万像素，超限等比缩小 |
 | 合并 / 拆分 / 旋转 / 抽页 | ✅ | ✅ | Rust `lopdf`，字节级重排，两端同一份 |
 | 提取文本 | ✅ | ✅ | 内容流 + ToUnicode CMap；扫描件无文本层，UI 明示「这是图片型 PDF」 |
 | 提取图片 | ✅ | ✅ | 从 XObject 取原始流 |
-| 加密 PDF（有密码） | ⚠️ 支持打开并输入密码；部分加密算法不支持 | ✅ | 仅 RC4/AES-128/AES-256 常见组合；不支持时报 `DECODE_FAILED` 并说明 |
+| PDF 加密 / 解密 | ✅ 支持密码和批处理 | ✅ 支持密码和批处理 | 先在「移除密码」中解密，再预览或编辑 |
 | >100 页 | ❌ 开始前中止 | ✅ | `PAGE_LIMIT` + 桌面版引导 |
 
 ---
@@ -66,9 +57,8 @@
 
 | 功能 | Web（在线版） | 桌面版 | 限制原文（**必须常驻显示**，不许折叠） |
 |---|---|---|---|
-| Word(.docx) → PDF | ⚠️ 仅结构化 | ✅ LibreOffice headless 优先，失败降级结构化 | 「浏览器内没有 LibreOffice，只能按结构化方式排版。**会丢失**：嵌入字体、分栏、浮动图形/文本框、页眉页脚、脚注、批注、修订、域、复杂表格边框、目录、公式。复杂文档请用桌面版。」 |
-| PDF → Word(.docx) | ⚠️ 仅结构化 | ✅ 同上 | 「只还原文本段落与简单表格。**会丢失**：版式、图片位置、字体、表格合并单元格。扫描件需先 OCR（本项目不做 OCR）。」 |
-| 中文字体 | ✅ 子集嵌入（Noto Sans SC，OFL 1.1，1.27 MB woff2） | ✅ | 子集化在构建期完成；运行期只做 glyph 映射，不加载整字体 |
+| Word(.docx) → PDF | ⚠️ DOCX Worker 提取文本并输出 JSON | ✅ 需另装 LibreOffice | 在线结果以段落表示，复杂排版可能丢失 |
+| PDF → Word(.docx) | ⚠️ 提取 PDF 文本并输出结构化结果 | ✅ 需另装 LibreOffice | 扫描件需先用 OCR 加入文字层 |
 | 保真度承诺 | ❌ **不承诺** | ⚠️ LibreOffice 保真度高但非无损 | UI 常驻「可能丢失排版」声明；禁止出现「无损/高保真」字样（CI 里可做文案扫描） |
 
 ---
@@ -89,7 +79,7 @@
 | 离线 | ⚠️ 首次在线加载后由 SW 缓存 | ✅ 完全离线 | Web 首次必须联网；之后外壳 + 已用分包可离线 |
 | 本地日志 | ✅ 内存环形缓冲（≤200 条） | ✅ 落盘 `app_logs/`，可开关 | 不记录文件内容；路径打码为文件名 |
 | 硬件编码探测 | — | ✅ | 桌面设置页显示可用编码器列表 |
-| 三平台 | 任意现代浏览器 | macOS(已验证) / Windows / Linux（CI 出包，标注未验证） | 见 `docs/COMPATIBILITY.md` |
+| 跨平台 | Chromium、Firefox、WebKit 回归 | macOS arm64、Windows x64、Linux x64 原生命令回归 | 见 [兼容性矩阵](COMPATIBILITY.md#7-跨平台回归) |
 
 ---
 

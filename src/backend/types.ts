@@ -106,6 +106,9 @@ export interface ImageMeta {
   peakMemoryEstimate: number;
 }
 
+/** Positional probe result for a batch; a failed file does not shift later entries. */
+export type ImageProbeResult = { meta: ImageMeta; error?: undefined } | { meta?: undefined; error: ToolError };
+
 export interface ImageResultMeta {
   /** 图片格式为 ImageFormat；视频/PDF 任务使用容器名（mp4/webm/pdf） */
   outFormat: ImageFormat | 'mp4' | 'webm' | 'pdf';
@@ -215,6 +218,7 @@ export interface RunOptions {
   onProgress: (p: Progress) => void;
   signal: AbortSignal;
   onLog?: (e: LogEntry) => void;
+  preview?: boolean;
 }
 
 /** 输入引用：Web 是 File，桌面是绝对路径。二者互斥。 */
@@ -305,14 +309,18 @@ export type TaskPayload =
 
 export interface TaskResult {
   bytes: Uint8Array;
+  outputBlob?: Blob;
   meta: ImageResultMeta;
   outputName: string;
   /** 多文件输出（PDF 拆分 / 图片提取）时填充 */
-  outputs?: Array<{ name: string; bytes: Uint8Array }>;
+  outputs?: Array<{ name: string; bytes: OutputData }>;
   savedOutputs?: Array<{ name: string; path: string; bytes: number }>;
   /** 文本输出（PDF 提取文本）时填充 */
   text?: string;
 }
+
+export type OutputData = Uint8Array | Blob;
+export type OutputDirectoryWriter = (bytes: OutputData, name: string) => Promise<string>;
 
 export interface Backend {
   readonly kind: 'web' | 'desktop';
@@ -323,7 +331,8 @@ export interface Backend {
   /** 打开文件选择；Web 用 input，桌面用系统对话框 */
   pickFiles(accept: string, multiple: boolean): Promise<InputRef[]>;
   /** 保存结果：Web 触发下载，桌面写文件 */
-  saveOutput(bytes: Uint8Array, name: string, options?: { directDownload?: boolean }): Promise<'downloaded' | 'saved' | 'cancelled'>;
+  saveOutput(bytes: OutputData, name: string, options?: { directDownload?: boolean }): Promise<'downloaded' | 'saved' | 'cancelled'>;
+  pickOutputDirectory?(): Promise<OutputDirectoryWriter | null>;
   /** 在系统浏览器中打开 LibreOffice 官方下载页。 */
   openLibreOfficeDownload?(): Promise<void>;
   /** 释放资源（worker / 事件监听） */
@@ -332,14 +341,17 @@ export interface Backend {
    * 只读探测（图片或文档元数据，不解码像素）。
    * 放在接口上而不是让 UI 去 import 具体类是刻意的 —— 否则 features/ 就会依赖 Web 实现。
    */
-  probe?(ref: InputRef): Promise<unknown>;
+  probe?(ref: InputRef, signal?: AbortSignal): Promise<unknown>;
+  /** Probe files together; each result stays at its input index, including failures. */
+  probeBatch?(refs: InputRef[]): Promise<ImageProbeResult[]>;
   readImagePreview?(ref: InputRef): Promise<ArrayBuffer>;
   /** PDF 结构探测：Web 与 Tauri 共用统一页面流程。 */
-  probePdf?(ref: InputRef): Promise<PdfMeta>;
+  probePdf?(ref: InputRef, signal?: AbortSignal): Promise<PdfMeta>;
+  probePdfWithPreview?(ref: InputRef, signal: AbortSignal): Promise<{ meta: PdfMeta; file?: File }>;
   /** PDF 图片预览读取：桌面端从本地路径读取，Web 直接使用 File。 */
   readPdf?(ref: InputRef): Promise<ArrayBuffer>;
   /** 视频探测（只解元数据）：Web 走 mp4box，桌面走 ffprobe。返回 VideoProbeResult。 */
-  probeVideo?(ref: InputRef): Promise<VideoProbeResult>;
+  probeVideo?(ref: InputRef, signal?: AbortSignal): Promise<VideoProbeResult>;
 }
 
 /** 视频转码结果元数据（两端同形状） */

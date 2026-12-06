@@ -140,6 +140,24 @@ describe('DocBackend worker lifecycle', () => {
     await expect(limits).resolves.toMatchObject({ maxPages: 100 });
   }, 1000);
 
+  it('cleans up an abandoned PDF probe without cancelling a sibling probe', async () => {
+    const controller = new AbortController();
+    const stale = expect(backend.probePdf(input, controller.signal)).rejects.toMatchObject({ name: 'AbortError' });
+    const worker = workerAt();
+    worker.ready();
+    await vi.waitFor(() => expect(posted(worker, 'probe')).toHaveLength(1));
+    const metadata = { pages: 2 };
+    const current = expect(backend.probePdf(input)).resolves.toEqual(metadata);
+    await vi.waitFor(() => expect(posted(worker, 'probe')).toHaveLength(2));
+    const [old, fresh] = posted(worker, 'probe').map(([message]) => message as Extract<ToWorker, { type: 'probe' }>);
+    controller.abort();
+    await stale;
+    expect(backend['probes'].has(old!.taskId)).toBe(false);
+    worker.emit({ v: PROTOCOL_VERSION, type: 'probed', taskId: fresh!.taskId, meta: metadata } as unknown as FromWorker);
+    await current;
+    expect(worker.terminate).not.toHaveBeenCalled();
+  });
+
   it('returns cancellation before a file read finishes', async () => {
     const controller = new AbortController();
     const file = new File(['pdf'], 'slow.pdf');

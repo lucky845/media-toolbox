@@ -32,7 +32,8 @@ pub fn video_probe(args: VideoProbeArgs) -> Result<VideoProbeResult, ToolError> 
         "-v".into(),
         "error".into(),
         "-show_entries".into(),
-        "format=duration:stream=codec_type,codec_name,width,height".into(),
+        "format=duration,format_name:stream=codec_type,codec_name,width,height:stream_side_data=rotation"
+            .into(),
         "-print_format".into(),
         "json".into(),
         args.input_path,

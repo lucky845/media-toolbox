@@ -6,9 +6,13 @@
 //  - 保留一个「空闲 worker」复用，减少每次任务的 30–80 ms 启动开销。
 //  - 所有 URL 都经 `import.meta.env.BASE_URL` 拼接（规格 §16）。
 
+import { arrayBufferView } from '@/shared/byteBuffers';
+import { downloadOutput } from './downloadOutput';
+import { pickWebFiles } from './pickFiles';
+import { pickWebOutputDirectory } from './pickOutputDirectory';
+import { waitWithAbort } from '@/shared/waitWithAbort';
 import { wasmPairUrls } from './wasmPairUrls';
-import { warmWasm } from './wasmLoader';
-import { getVideoBackend, videoCodecSupport, webVideoEngines } from './videoBackend';
+import { videoCodecSupport, webVideoEngines, WEB_VIDEO_MAX_BYTES } from './videoCapabilities';
 import { getDocBackend } from './docBackend';
 import type { VideoProbeResult } from '../types';
 import {
@@ -20,10 +24,12 @@ import {
 import type {
   Capabilities,
   ImageMeta,
+  ImageProbeResult,
   InputRef,
   PdfMeta,
   Limits,
   LogEntry,
+  OutputData,
   Progress,
   RunOptions,
   TaskPayload,
@@ -59,6 +65,8 @@ const cancelled: ToolError = {
  * （terminate 重建），保证取消始终有界、及时。
  */
 const CANCEL_GRACE_MS = 250;
+/** Keep preflight reads responsive without retaining a whole batch of source images in memory. */
+const PROBE_BATCH_READ = 4;
 
 export class WebBackend implements Backend_ {
   readonly kind = 'web' as const;
@@ -84,7 +92,7 @@ export class WebBackend implements Backend_ {
    */
   private probes = new Map<
     string,
-    { resolve: (m: ImageMeta) => void; reject: (e: unknown) => void; timer: number }
+    { resolve: (results: ImageProbeResult[]) => void; reject: (e: unknown) => void; timer: number }
   >();
 
   // ---- 初始化 ----
@@ -110,9 +118,7 @@ export class WebBackend implements Backend_ {
     };
 
     const { glue, wasm } = wasmUrls();
-    // 预热：让 SW 缓存 wasm 与胶水（离线可用）；不阻塞 worker init
-    void warmWasm(wasm);
-    void warmWasm(glue);
+    // Worker 加载运行所需资源，生产环境的离线预缓存由 Service Worker 负责。
     const initMsg: ToWorker = { v: PROTOCOL_VERSION, type: 'init', glueUrl: glue, wasmUrl: wasm };
     w.postMessage(initMsg);
 
@@ -210,11 +216,20 @@ export class WebBackend implements Backend_ {
         this.loadPath = m.loadPath;
         return;
       case 'probed': {
-        const entry = this.probes.get(m.taskId);
-        if (entry) {
+        const batch = this.probes.get(m.taskId);
+        if (batch) {
           this.probes.delete(m.taskId);
-          clearTimeout(entry.timer);
-          entry.resolve(m.meta);
+          clearTimeout(batch.timer);
+          batch.resolve([{ meta: m.meta }]);
+        }
+        return;
+      }
+      case 'probedBatch': {
+        const batch = this.probes.get(m.taskId);
+        if (batch) {
+          this.probes.delete(m.taskId);
+          clearTimeout(batch.timer);
+          batch.resolve(m.results);
         }
         return;
       }
@@ -358,7 +373,7 @@ export class WebBackend implements Backend_ {
         decoders: codecs.decoders,
         encoders: codecs.encoders,
         hardwareEncoder: false,
-        maxBytes: 200 * 1024 * 1024,
+        maxBytes: WEB_VIDEO_MAX_BYTES,
         maxDurationSec: 300,
         inputContainers: ['mp4'],
         outputContainers: ['mp4', 'webm'],
@@ -373,8 +388,8 @@ export class WebBackend implements Backend_ {
     };
   }
 
-  probePdf(ref: InputRef): Promise<PdfMeta> {
-    return getDocBackend().probePdf(ref);
+  probePdf(ref: InputRef, signal?: AbortSignal): Promise<PdfMeta> {
+    return getDocBackend().probePdf(ref, signal);
   }
 
   async readPdf(ref: InputRef): Promise<ArrayBuffer> {
@@ -383,8 +398,12 @@ export class WebBackend implements Backend_ {
   }
 
   async run(task: TaskPayload, opts: RunOptions): Promise<TaskResult> {
+    const { signal } = opts;
+    if (signal.aborted) throw cancelled;
+
     // 视频转码走浏览器原生 WebCodecs（主线程 + 浏览器内部编解码线程），不经过 wasm worker。
     if (task.kind === 'video.transcode') {
+      const { getVideoBackend } = await waitWithAbort(import('./videoBackend'), signal, cancelled);
       return getVideoBackend().run(task.input, task.params, opts);
     }
 
@@ -415,12 +434,14 @@ export class WebBackend implements Backend_ {
       } satisfies ToolError;
     }
 
-    await this.init();
+    await waitWithAbort(this.init(), signal, cancelled);
+    if (signal.aborted) throw cancelled;
     const w = this.worker;
     if (!w) throw { code: 'WASM_LOAD_FAILED', message: 'Worker 不可用', retryable: true, desktopHint: false } satisfies ToolError;
 
-    const buf = await task.input.file?.arrayBuffer();
-    if (opts.signal.aborted || this.worker !== w) throw cancelled;
+    const file = task.input.file;
+    const buf = file ? await waitWithAbort(file.arrayBuffer(), signal, cancelled) : undefined;
+    if (signal.aborted || this.worker !== w) throw cancelled;
 
     if (!buf?.byteLength) {
       throw {
@@ -442,7 +463,7 @@ export class WebBackend implements Backend_ {
       };
       this.pending.set(opts.taskId, p);
 
-      opts.signal.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
 
       const msg: ToWorker = {
         v: PROTOCOL_VERSION,
@@ -459,7 +480,7 @@ export class WebBackend implements Backend_ {
         this.pending.delete(opts.taskId);
         reject(error);
       }
-    }).finally(() => opts.signal.removeEventListener('abort', onAbort));
+    }).finally(() => signal.removeEventListener('abort', onAbort));
   }
 
   cancel(taskId: string): void {
@@ -489,15 +510,51 @@ export class WebBackend implements Backend_ {
   }
 
   /** 探测单张图（不入队） */
-  async probe(ref: InputRef): Promise<ImageMeta> {
-    await this.init();
+  probe(ref: InputRef, signal?: AbortSignal): Promise<ImageMeta> {
+    return this.probeChunk([ref], signal).then((results) => {
+      const result = results[0]!;
+      if (result.error) throw result.error;
+      return result.meta;
+    });
+  }
+
+  /** Probe several images in memory-bounded chunks; a failed file does not shift later results. */
+  async probeBatch(refs: InputRef[]): Promise<ImageProbeResult[]> {
+    const results: ImageProbeResult[] = [];
+    for (let start = 0; start < refs.length; start += PROBE_BATCH_READ) {
+      results.push(...await this.probeChunk(refs.slice(start, start + PROBE_BATCH_READ)));
+    }
+    return results;
+  }
+
+  private async probeChunk(refs: InputRef[], signal?: AbortSignal): Promise<ImageProbeResult[]> {
+    if (refs.length === 0) return [];
+    signal?.throwIfAborted();
+    await waitWithAbort(this.init(), signal);
+    signal?.throwIfAborted();
     const w = this.worker;
     if (!w) throw new Error('worker 不可用');
-    const buf = (await ref.file?.arrayBuffer()) ?? new ArrayBuffer(0);
+    const read = await waitWithAbort(Promise.allSettled(refs.map((ref) => ref.file?.arrayBuffer() ?? new ArrayBuffer(0))), signal);
+    signal?.throwIfAborted();
     if (this.worker !== w) throw cancelled;
+    const results: Array<ImageProbeResult | undefined> = refs.map((_, index): ImageProbeResult | undefined => {
+      const outcome = read[index]!;
+      if (outcome.status === 'fulfilled') return undefined;
+      return {
+        error: {
+          code: 'IO',
+          message: '无法读取文件内容',
+          detail: outcome.reason instanceof Error ? outcome.reason.message : String(outcome.reason),
+          retryable: true,
+          desktopHint: false,
+        },
+      };
+    });
+    const readable = read.flatMap((outcome, index) => outcome.status === 'fulfilled' ? [{ index, input: outcome.value }] : []);
+    if (readable.length === 0) return results as ImageProbeResult[];
     const taskId = `probe-${Math.random().toString(36).slice(2, 10)}`;
 
-    return new Promise<ImageMeta>((resolve, reject) => {
+    const request = new Promise<ImageProbeResult[]>((resolve, reject) => {
       const timer = window.setTimeout(() => {
         this.probes.delete(taskId);
         reject(new Error('探测超时'));
@@ -505,8 +562,8 @@ export class WebBackend implements Backend_ {
       this.probes.set(taskId, { resolve, reject, timer });
       try {
         w.postMessage(
-          { v: PROTOCOL_VERSION, type: 'probe', taskId, input: buf, inputName: ref.name } satisfies ToWorker,
-          [buf],
+          { v: PROTOCOL_VERSION, type: 'probeBatch', taskId, inputs: readable.map(({ input }) => input) } satisfies ToWorker,
+          readable.map(({ input }) => input),
         );
       } catch (error) {
         clearTimeout(timer);
@@ -514,30 +571,44 @@ export class WebBackend implements Backend_ {
         reject(error);
       }
     });
+    const probed = await waitWithAbort(request, signal).finally(() => {
+      const probe = this.probes.get(taskId);
+      if (!probe) return;
+      clearTimeout(probe.timer);
+      this.probes.delete(taskId);
+      probe.reject(signal?.reason);
+    });
+    probed.forEach((result, position) => {
+      results[readable[position]!.index] = result;
+    });
+    return results as ImageProbeResult[];
   }
 
-  /** docx 结构化（Web 侧 mammoth 在主线程只读文本，输出 JSON 段落；不生成 PDF，不承诺高保真）。
-   *  mammoth 走动态 import，不进首屏包。
-   */
   private async structureDocx(ref: InputRef, opts: RunOptions): Promise<TaskResult> {
     if (!ref.file) {
       throw { code: 'IO', message: '结构化读取需要浏览器文件对象', retryable: false, desktopHint: false } satisfies ToolError;
     }
-    const mammoth = await import('mammoth/mammoth.browser');
-    const arrayBuffer = await ref.file.arrayBuffer();
-    const result = await mammoth.extractRawText({ arrayBuffer });
-    // 按空行/换行切段，启发式识别标题（与 core::office::structure_text 同规则）
-    const paras = result.value
-      .split(/\n\s*\n/)
-      .flatMap((block) => block.split('\n'))
-      .map((line) => line.trim())
-      .filter((line) => line.length > 0)
-      .map((text) => ({
-        text,
-        headingLevel: text.length < 80 && !/[。，,.；;]$/.test(text) ? 1 : 0,
-      }));
+    const { signal } = opts;
+    const input = await waitWithAbort(ref.file.arrayBuffer(), signal, cancelled);
+    if (signal.aborted) throw cancelled;
+    const worker = new Worker(new URL('./workers/docx.worker.ts', import.meta.url), { type: 'module', name: 'media-docx' });
+    let output: { bytes: ArrayBuffer; paragraphs: number };
+    try {
+      output = await waitWithAbort(new Promise<typeof output>((resolve, reject) => {
+        worker.onmessage = ({ data }: MessageEvent<typeof output | { error: string }>) => {
+          if ('error' in data) reject({ code: 'DECODE_FAILED', message: '无法解析 Word 文档', detail: data.error, retryable: false, desktopHint: true } satisfies ToolError);
+          else resolve(data);
+        };
+        worker.onerror = (error) => reject({ code: 'INTERNAL', message: 'Word 解析 Worker 发生错误', detail: error.message, retryable: true, desktopHint: false } satisfies ToolError);
+        worker.onmessageerror = () => reject({ code: 'INTERNAL', message: '无法读取 Word 解析结果', retryable: true, desktopHint: false } satisfies ToolError);
+        worker.postMessage(input, [input]);
+      }), signal, cancelled);
+      if (signal.aborted) throw cancelled;
+    } finally {
+      worker.terminate();
+    }
     opts.onProgress({ done: 1, total: 1, phase: 'finalizing', unit: 'percent' });
-    const bytes = new TextEncoder().encode(JSON.stringify(paras, null, 2));
+    const bytes = new Uint8Array(output.bytes);
     return {
       bytes,
       outputName: 'structured.json',
@@ -549,54 +620,26 @@ export class WebBackend implements Backend_ {
         outputBytes: bytes.length,
         outputHash: '',
         savingsRatio: 0,
-        savingsText: `${paras.length} 个结构化段落（不承诺高保真）`,
+        savingsText: `${output.paragraphs} 个结构化段落（不承诺高保真）`,
       },
     };
   }
 
   /** 视频探测（Web 侧由 mp4box 解封装，主线程，无字节进 wasm） */
-  async probeVideo(ref: InputRef): Promise<VideoProbeResult> {
+  async probeVideo(ref: InputRef, signal?: AbortSignal): Promise<VideoProbeResult> {
+    signal?.throwIfAborted();
     if (!ref.file) throw new Error('视频探测需要浏览器文件对象');
-    return getVideoBackend().probe(ref);
+    const { getVideoBackend } = await waitWithAbort(import('./videoBackend'), signal);
+    return getVideoBackend().probe(ref, signal);
   }
 
-  async pickFiles(accept: string, multiple: boolean): Promise<InputRef[]> {
-    return new Promise((resolve) => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = accept;
-      input.multiple = multiple;
-      input.style.display = 'none';
-      document.body.appendChild(input);
-
-      let settled = false;
-      const finish = (refs: InputRef[]) => {
-        if (settled) return;
-        settled = true;
-        input.remove();
-        resolve(refs);
-      };
-
-      input.onchange = () => {
-        const files = Array.from(input.files ?? []);
-        finish(files.map((f) => ({ file: f, name: f.name, size: f.size })));
-      };
-      // 用户取消：没有 change 事件，靠 window focus 兜底（200ms 后仍无文件即视为取消）
-      window.addEventListener(
-        'focus',
-        () => {
-          setTimeout(() => {
-            if (!settled && (!input.files || input.files.length === 0)) finish([]);
-          }, 300);
-        },
-        { once: true },
-      );
-
-      input.click();
-    });
+  pickFiles(accept: string, multiple: boolean): Promise<InputRef[]> {
+    return pickWebFiles(accept, multiple);
   }
 
-  async saveOutput(bytes: Uint8Array, name: string, options?: { directDownload?: boolean }): Promise<'downloaded' | 'saved' | 'cancelled'> {
+  pickOutputDirectory = pickWebOutputDirectory;
+
+  async saveOutput(bytes: OutputData, name: string, options?: { directDownload?: boolean }): Promise<'downloaded' | 'saved' | 'cancelled'> {
     // 优先用 File System Access API（可让用户选目录），降级到 <a download>
     const picker = (globalThis as {
       showSaveFilePicker?: (o: unknown) => Promise<FileSystemFileHandle>;
@@ -614,8 +657,7 @@ export class WebBackend implements Backend_ {
           ],
         });
         const writable = await handle.createWritable();
-        // Uint8Array 的底层 buffer 可能是 SharedArrayBuffer，这里显式复制成 ArrayBuffer
-        await writable.write(bytes.slice().buffer as ArrayBuffer);
+        await writable.write(bytes instanceof Blob ? bytes : arrayBufferView(bytes));
         await writable.close();
         return 'saved';
       } catch (e) {
@@ -624,16 +666,7 @@ export class WebBackend implements Backend_ {
       }
     }
 
-    const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/octet-stream' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    return 'downloaded';
+    return downloadOutput(bytes, name);
   }
 
   /** 本机加载路径（排障用） */

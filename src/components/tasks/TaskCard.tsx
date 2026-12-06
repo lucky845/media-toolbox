@@ -1,7 +1,8 @@
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { ErrorBanner } from '../ErrorBanner';
 import { ProgressBar } from './ProgressBar';
 import { fallbackMessage, formatBytes, isToolError } from '@/shared/errors';
+import { outputSize } from '@/shared/byteBuffers';
 import type { ToolError } from '@/backend/types';
 import { canRetryItem, hasPendingOutputs, isActive, TASK_LABELS, taskInputs, taskOutputs, useQueue, type QueueItem } from '@/state/queue';
 
@@ -13,7 +14,7 @@ const LABELS: Record<QueueItem['status'], string> = {
   cancelled: '已取消',
 };
 
-export function TaskCard({ item, onRemove }: { item: QueueItem; onRemove: (item: QueueItem) => void }) {
+export const TaskCard = memo(function TaskCard({ item, onRemove }: { item: QueueItem; onRemove: (item: QueueItem) => void }) {
   const { retry, cancel, saveOutput } = useQueue.getState();
   const [saveError, setSaveError] = useState<ToolError | null>(null);
   const result = item.result;
@@ -44,7 +45,7 @@ export function TaskCard({ item, onRemove }: { item: QueueItem; onRemove: (item:
         const state = item.outputSaveStates?.[index];
         return (
           <p key={`${index}-${name}`} className="hint" style={{ overflowWrap: 'anywhere' }}>
-            输出文件：<span className="mono">{name}</span>
+            输出文件：<span className="mono">{item.outputSavedNames?.[index] ?? name}</span>
             {state === 'saved' ? ' · 已保存' : state === 'downloaded' ? ' · 已发起下载' : null}
           </p>
         );
@@ -64,7 +65,7 @@ export function TaskCard({ item, onRemove }: { item: QueueItem; onRemove: (item:
         )}
         {outputs.map((output, index) => {
           const state = item.outputSaveStates?.[index];
-          if (output.bytes.length === 0 || state === 'saved' || state === 'downloaded') return null;
+          if (outputSize(output.bytes) === 0 || state === 'saved' || state === 'downloaded') return null;
           return (
             <button key={`${index}-${output.name}`} type="button" onClick={() => void save(index)} disabled={saving}>
               {state === 'saving' ? '保存中…' : outputs.length === 1 ? '保存' : `保存 ${output.name}`}
@@ -80,4 +81,4 @@ export function TaskCard({ item, onRemove }: { item: QueueItem; onRemove: (item:
       {saveError && <ErrorBanner error={saveError} onDismiss={() => setSaveError(null)} />}
     </div>
   );
-}
+});

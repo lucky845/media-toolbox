@@ -3,8 +3,9 @@
 // 为什么在 Worker 而不是主线程：20 MP 图的一次 lanczos3 缩放约 300–800 ms，
 // 在主线程会直接冻住 UI（连进度条都刷不出来）。
 
+import { transferableBuffer } from '@/shared/byteBuffers';
 import { loadWasmModule } from '../wasmLoader';
-import type { ImageMeta, ImageResultMeta, Limits, ToolError } from '../../types';
+import type { ImageMeta, ImageProbeResult, ImageResultMeta, Limits, ToolError } from '../../types';
 import {
   PROTOCOL_VERSION,
   type FromWorker,
@@ -19,17 +20,13 @@ interface Glue {
   version(): string;
   get_limits(): string;
   probe_image_meta(input: Uint8Array): string;
-  process_image(
+  process_image_with_output(
     input: Uint8Array,
     paramsJson: string,
     encodeJson: string,
     onProgress?: (done: number, total: number, phase: string) => void,
-  ): Uint8Array;
+  ): [bytes: Uint8Array, metaJson: string];
   make_output_name(stem: string, paramsJson: string, encodeJson: string): string;
-  hash_bytes(input: Uint8Array): string;
-  format_bytes(n: number): string;
-  format_duration(s: number): string;
-  savings_text(inputBytes: number, outputBytes: number): string;
 }
 
 let glue: Glue | null = null;
@@ -46,6 +43,8 @@ function sendError(taskId: string, error: ToolError): void {
 }
 
 function errFrom(e: unknown): ToolError {
+  const code = (e as { code?: unknown } | null)?.code;
+  if (typeof code === 'string') return e as ToolError;
   if (typeof e === 'string') {
     try {
       return JSON.parse(e) as ToolError;
@@ -69,7 +68,8 @@ function errFrom(e: unknown): ToolError {
 }
 
 async function init(glueUrl: string, wasmUrl: string): Promise<void> {
-  const mod = (await import(/* @vite-ignore */ glueUrl)) as Glue;
+  // An absolute URL keeps Vite from adding ?import to a public file in development.
+  const mod = (await import(/* @vite-ignore */ new URL(glueUrl, self.location.href).href)) as Glue;
   const loaded = await loadWasmModule(wasmUrl);
   loadPath = loaded.loadPath;
   // 回传加载路径：线上排障时能看到「走了 streaming 还是降级」，
@@ -141,6 +141,22 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
       return;
     }
 
+    case 'probeBatch': {
+      if (!glue) {
+        sendError(msg.taskId, { code: 'WASM_LOAD_FAILED', message: '核心模块尚未就绪', retryable: true, desktopHint: false });
+        return;
+      }
+      const results: ImageProbeResult[] = msg.inputs.map((input) => {
+        try {
+          return { meta: JSON.parse(glue!.probe_image_meta(new Uint8Array(input))) as ImageMeta };
+        } catch (error) {
+          return { error: errFrom(error) };
+        }
+      });
+      send({ v: PROTOCOL_VERSION, type: 'probedBatch', taskId: msg.taskId, results });
+      return;
+    }
+
     case 'run': {
       if (!glue) {
         sendError(msg.taskId, { code: 'WASM_LOAD_FAILED', message: '核心模块尚未就绪', retryable: true, desktopHint: false });
@@ -164,13 +180,7 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
         const paramsJson = JSON.stringify(msg.params);
         const encodeJson = JSON.stringify(msg.encode);
 
-        // 先探测：超阈值在解码前就中止（不浪费 20 MP 的解码时间）
-        const meta = JSON.parse(glue.probe_image_meta(input)) as ImageMeta;
-        send({ v: PROTOCOL_VERSION, type: 'probed', taskId, meta });
-
-        // 让出事件循环：process_image 是不可中断的同步调用，worker 事件循环会被
-        // 整段流水线阻塞，主线程已排队的 cancel 消息将无法派发。这里让出一次，
-        // 使取消能在流水线启动前被观察到，从而优雅停止并保留 worker 供后续复用。
+        // 让已排队的 cancel 消息在同步流水线启动前得到处理。
         await new Promise<void>((resolve) => setTimeout(resolve, 0));
 
         if (cancelRequested) {
@@ -178,30 +188,9 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
           return;
         }
 
-        // 只执行一次完整流水线。此前这里随后调用 process_image_with_meta，
-        // 导致 decode/transform/encode 被完整重跑一次；JPEG→GIF 的量化编码
-        // 尤其昂贵，看起来像卡死且进度没有继续。
-        const out = glue.process_image(input, paramsJson, encodeJson, onProgress);
-
-        // 复制到独立的 ArrayBuffer 后探测，避免调用元数据 API 重跑编码流水线。
-        const bytes = new Uint8Array(out.length);
-        bytes.set(out);
-        const output = bytes.buffer;
-        const outProbe = JSON.parse(glue.probe_image_meta(bytes)) as ImageMeta;
-        const inputBytes = input.byteLength;
-        const outputBytes = bytes.byteLength;
-        const savingsRatio = inputBytes === 0 ? 0 : (inputBytes - outputBytes) / inputBytes;
-        const savingsText = glue.savings_text(inputBytes, outputBytes);
-        const resultMeta: ImageResultMeta = {
-          outFormat: outProbe.format as ImageResultMeta['outFormat'],
-          outWidth: outProbe.width,
-          outHeight: outProbe.height,
-          inputBytes,
-          outputBytes,
-          outputHash: glue.hash_bytes(bytes),
-          savingsRatio,
-          savingsText,
-        };
+        // 核心在解码前校验输入，编码后直接返回成品及元数据。
+        const [bytes, metaJson] = glue.process_image_with_output(input, paramsJson, encodeJson, onProgress);
+        const resultMeta = JSON.parse(metaJson) as ImageResultMeta;
 
         const stem = msg.inputName.replace(/\.[^.]+$/, '') || 'output';
         const outputName = glue.make_output_name(stem, paramsJson, encodeJson);
@@ -213,6 +202,7 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
           return;
         }
 
+        const output = transferableBuffer(bytes);
         send(
           { v: PROTOCOL_VERSION, type: 'done', taskId, output, outputName, meta: resultMeta },
           [output],

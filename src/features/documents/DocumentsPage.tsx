@@ -4,13 +4,12 @@ import { ErrorBanner } from '@/components/ErrorBanner';
 import { LimitNotice } from '@/components/LimitNotice';
 import { ProgressBar } from '@/components/tasks/ProgressBar';
 import { getBackend } from '@/backend';
-import { submitTask, useTaskProgress } from '@/state/queue';
+import { hasPendingOutputs, submitTask, useQueue, useTaskProgress } from '@/state/queue';
 import { formatBytes } from '@/shared/errors';
 import type { InputRef, TaskResult, ToolError } from '@/backend/types';
 import { useCapabilities } from '@/state/capabilities';
 
 type Direction = 'docx2pdf' | 'pdf2docx';
-type PendingOutput = Pick<TaskResult, 'bytes' | 'outputName'>;
 
 export function DocumentsPage({ direction }: { direction: Direction }) {
   const { caps, summary } = useCapabilities();
@@ -18,7 +17,6 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
   const accept = direction === 'docx2pdf' ? '.docx' : '.pdf';
   const [error, setError] = useState<ToolError | null>(null);
   const [result, setResult] = useState<string | null>(null);
-  const [pendingOutput, setPendingOutput] = useState<PendingOutput | null>(null);
   const [busy, setBusy] = useState(false);
   const [conversionTask, setTaskId] = useTaskProgress();
   const [downloadOpenFailed, setDownloadOpenFailed] = useState(false);
@@ -41,7 +39,6 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
     if (!ref) return;
     setFile(ref);
     setTaskId(null);
-    setPendingOutput(null);
     setError(null);
     setResult(null);
   }, [setTaskId]);
@@ -59,24 +56,23 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
   const browserConversion = summary?.showBrowserGuidance && engine === 'structured';
   const conversionAvailable = isNative || browserConversion;
 
-  const save = async (out: PendingOutput) => {
-    const outcome = await (await getBackend()).saveOutput(out.bytes, out.outputName);
+  const save = async (id: string, out: TaskResult) => {
+    const outcome = await useQueue.getState().saveOutput(id, 0);
     const description = `结构化结果已生成（${formatBytes(out.bytes.length)}，${out.outputName}）`;
     if (outcome === 'cancelled') {
       setResult(`已取消保存，文件未保存。${description}。`);
       return;
     }
-    setPendingOutput(null);
     setResult(`${description}。${outcome === 'saved' ? '已保存。' : '已发起下载。'}`);
   };
 
   const retrySave = async () => {
-    if (!pendingOutput || busy) return;
+    if (!conversionTask?.result || busy) return;
     setBusy(true);
     setResult(null);
     setError(null);
     try {
-      await save(pendingOutput);
+      await save(conversionTask.id, conversionTask.result);
     } catch (e) {
       setError(e as ToolError);
     } finally {
@@ -89,9 +85,8 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
     setBusy(true);
     setError(null);
     setResult(null);
-    setPendingOutput(null);
     try {
-      const out = await submitTask(
+      const { id, result: out } = await submitTask(
         isNative
           ? { kind: 'office.convert', input: file, direction }
           : { kind: 'office.structure', input: file, direction },
@@ -100,9 +95,7 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
       if (isNative) {
         setResult(`已生成 ${out.outputName}（LibreOffice 原生转换）`);
       } else {
-        const { bytes, outputName } = out;
-        setPendingOutput({ bytes, outputName });
-        await save({ bytes, outputName });
+        await save(id, out);
       }
     } catch (e) {
       setError(e as ToolError);
@@ -164,7 +157,7 @@ export function DocumentsPage({ direction }: { direction: Direction }) {
       <div role="status">
         {result && <div className="notice info"><div>{result}</div></div>}
       </div>
-      {pendingOutput && !busy && (
+      {conversionTask && hasPendingOutputs(conversionTask) && !busy && (
         <div className="row">
           <button type="button" className="btn ghost" onClick={() => void retrySave()}>重新保存</button>
         </div>

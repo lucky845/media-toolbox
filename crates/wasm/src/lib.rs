@@ -3,18 +3,18 @@
 //! ## 设计约束
 //!
 //! 1. **单线程**：`SerialParallel` 是这里唯一的并行实现（Pages 无 COOP/COEP → 无 SharedArrayBuffer）。
-//! 2. **输入是 `Uint8Array`**：跨边界的东西只有字节与 JSON 字符串，不传结构体。
+//! 2. **二进制用 `Uint8Array`，元数据用 JSON**：图片处理可一次返回这两项。
 //! 3. **错误转字符串**：`JsValue` 里放 `ToolError` 的 JSON，前端 `JSON.parse` 后按 `code` 分支。
 //! 4. **进度用 `js_sys::Function`**：由 worker 侧传入，内部用 `ThrottledProgress` 节流。
 //!
 //! ## 为什么不在 wasm 里做取消的「软中断」
 //!
 //! wasm 单线程同步执行期间，JS 事件循环被阻塞，`cancel()` 永远进不来。
-//! 所以包装层提供 `process_image_stages`（分两阶段调用），让 worker 在两次调用之间检查取消标志；
+//! Worker 在进入同步处理前检查取消标志；分阶段 API 也允许在两次调用之间检查。
 //! 真正的即时取消靠 `worker.terminate()`。这是数据（`capabilities().cancel.hard == false`）。
 
 use media_core::image::encode::encode;
-use media_core::image::params::{EncodeOptions, ImageParams, Rgba8};
+use media_core::image::params::{EncodeOptions, ImageParams, ImageResult, Rgba8};
 use media_core::image::pipeline::{probe_image, Ctx};
 use media_ports::codec::CodecProvider;
 use media_ports::codec::{human_bytes, human_duration, ImageFormat};
@@ -88,22 +88,7 @@ pub fn process_image(
     encode_json: &str,
     on_progress: Option<js_sys::Function>,
 ) -> Result<Vec<u8>, JsValue> {
-    let params: ImageParams = parse(params_json)?;
-    let opts: EncodeOptions = parse(encode_json)?;
-
-    let prog = JsProgress::new(on_progress);
-    let throttled = ThrottledProgress::new(&prog, &now_ms).with_interval(100);
-    let cancel = NeverCancelLocal;
-    let ctx = Ctx {
-        parallel: &Serial,
-        progress: &throttled,
-        cancel: &cancel,
-        limits: &Limits::WEB,
-    };
-
-    let result = media_core::image::pipeline::process_image(input, &params, &opts, &ctx)
-        .map_err(err_to_js)?;
-    Ok(result.output)
+    Ok(run_image(input, params_json, encode_json, on_progress)?.output)
 }
 
 /// 处理并返回完整结果 JSON（含尺寸、体积、哈希），供 UI 展示「体积节省」。
@@ -114,6 +99,30 @@ pub fn process_image_with_meta(
     encode_json: &str,
     on_progress: Option<js_sys::Function>,
 ) -> Result<String, JsValue> {
+    let result = run_image(input, params_json, encode_json, on_progress)?;
+    Ok(image_result_meta_json(&result))
+}
+
+/// 一次编码后返回 `[Uint8Array, metadataJson]`，供 Worker 直接转移成品。
+#[wasm_bindgen]
+pub fn process_image_with_output(
+    input: &[u8],
+    params_json: &str,
+    encode_json: &str,
+    on_progress: Option<js_sys::Function>,
+) -> Result<js_sys::Array, JsValue> {
+    let result = run_image(input, params_json, encode_json, on_progress)?;
+    let meta = JsValue::from_str(&image_result_meta_json(&result));
+    let bytes = js_sys::Uint8Array::from(result.output.as_slice());
+    Ok(js_sys::Array::of2(bytes.as_ref(), &meta))
+}
+
+fn run_image(
+    input: &[u8],
+    params_json: &str,
+    encode_json: &str,
+    on_progress: Option<js_sys::Function>,
+) -> Result<ImageResult, JsValue> {
     let params: ImageParams = parse(params_json)?;
     let opts: EncodeOptions = parse(encode_json)?;
 
@@ -127,11 +136,11 @@ pub fn process_image_with_meta(
         limits: &Limits::WEB,
     };
 
-    let r = media_core::image::pipeline::process_image(input, &params, &opts, &ctx)
-        .map_err(err_to_js)?;
+    media_core::image::pipeline::process_image(input, &params, &opts, &ctx).map_err(err_to_js)
+}
 
-    // 输出字节单独取（避免 base64 膨胀），这里只返回元数据
-    let meta = serde_json::json!({
+fn image_result_meta_json(r: &ImageResult) -> String {
+    serde_json::json!({
         "outFormat": r.out_format,
         "outWidth": r.out_width,
         "outHeight": r.out_height,
@@ -140,8 +149,8 @@ pub fn process_image_with_meta(
         "outputHash": r.output_hash,
         "savingsRatio": media_core::image::pipeline::savings_ratio(r.input_bytes, r.output_bytes),
         "savingsText": media_core::image::pipeline::savings_text(r.input_bytes, r.output_bytes),
-    });
-    Ok(meta.to_string())
+    })
+    .to_string()
 }
 
 /// 两阶段处理的第 1 阶段：解码 + 全部变换，返回 PNG 编码的中间结果。

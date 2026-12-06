@@ -4,10 +4,11 @@ import { ErrorBanner } from '@/components/ErrorBanner';
 import { LimitNotice } from '@/components/LimitNotice';
 import { ProgressBar } from '@/components/tasks/ProgressBar';
 import { getBackend } from '@/backend';
-import { submitTask, useTaskProgress } from '@/state/queue';
+import { submitTask, taskOutputs, useQueue, useTaskProgress } from '@/state/queue';
 import { useCapabilities } from '@/state/capabilities';
 import { PdfPreview } from './PdfPreview';
 import { formatBytes, isToolError } from '@/shared/errors';
+import { outputSize } from '@/shared/byteBuffers';
 import type { InputRef, PageRange, PdfMeta, TaskPayload, ToolError } from '@/backend/types';
 
 function pdfError(error: unknown): ToolError {
@@ -34,19 +35,25 @@ export function PdfPage({ action }: { action: PdfAction }) {
   const [error, setError] = useState<ToolError | null>(null);
   const [result, setResult] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [extracted, setExtracted] = useState<Uint8Array | null>(null);
-  const extractedText = extracted ? new TextDecoder().decode(extracted) : '';
   const [outputStatus, setOutputStatus] = useState('');
   const [pdfTask, setTaskId] = useTaskProgress();
+  const extractedText = pdfTask?.result?.text;
   const [probing, setProbing] = useState(false);
   const [probeError, setProbeError] = useState<ToolError | null>(null);
   const selectionVersion = useRef(0);
+  const selectionProbe = useRef<AbortController | null>(null);
   const nativePicker = useCapabilities((state) => state.caps?.fileSystem.nativeFilePicker);
+  const needsPreview = action === 'render' || action === 'reorder';
+  const [localPreview, setLocalPreview] = useState<{ input: InputRef; file?: File }>();
 
   const runHintId = useId();
 
+  useEffect(() => () => selectionProbe.current?.abort(), []);
+
   const onFiles = useCallback(async (refs: InputRef[], keepPassword = false) => {
-    const version = ++selectionVersion.current;
+    selectionVersion.current++;
+    selectionProbe.current?.abort();
+    selectionProbe.current = null;
     setRunAction(null);
     setTaskId(null);
     setOrder([]);
@@ -54,27 +61,41 @@ export function PdfPage({ action }: { action: PdfAction }) {
     setError(null);
     setProbeError(null);
     setMeta(null);
+    setLocalPreview(undefined);
     setResult(null);
-    setExtracted(null);
     setOutputStatus('');
     setFiles(refs);
     const first = refs[0];
     setProbing(!!first);
     if (!first) return;
+    const request = new AbortController();
+    selectionProbe.current = request;
+    const { signal } = request;
     try {
       const backend = await getBackend();
+      if (signal.aborted) return;
       if (!backend.probePdf) throw new Error('当前后端不支持 PDF 探测');
-      const nextMeta = await backend.probePdf(first);
-      if (version === selectionVersion.current) {
+      const preview = needsPreview && first.path && backend.probePdfWithPreview
+        ? await backend.probePdfWithPreview(first, signal)
+        : undefined;
+      const nextMeta = preview?.meta ?? await backend.probePdf(first, signal);
+      if (!signal.aborted) {
+        if (preview) {
+          setLocalPreview({ input: first, file: preview.file });
+          if (!preview.file && !nextMeta.encrypted) {
+            setError({ code: 'INPUT_TOO_LARGE', message: 'PDF 超过 64 MiB，无法在桌面版预览', retryable: false, desktopHint: false });
+          }
+        }
         setMeta(nextMeta);
         setOrder(Array.from({ length: nextMeta.pages }, (_, index) => index + 1));
       }
     } catch (e) {
-      if (version === selectionVersion.current) setProbeError(pdfError(e));
+      if (!signal.aborted) setProbeError(pdfError(e));
     } finally {
-      if (version === selectionVersion.current) setProbing(false);
+      if (selectionProbe.current === request) selectionProbe.current = null;
+      if (!signal.aborted) setProbing(false);
     }
-  }, [setTaskId]);
+  }, [needsPreview, setTaskId]);
 
   function moveFile(index: number, offset: number) {
     const ordered = [...files];
@@ -96,11 +117,9 @@ export function PdfPage({ action }: { action: PdfAction }) {
   }, [onFiles, multiple]);
 
   const first = files[0];
-  const [localPreview, setLocalPreview] = useState<{ input: InputRef; file: File }>();
   useEffect(() => {
-    if ((action !== 'render' && action !== 'reorder') || !first?.path || !meta || meta.encrypted) return;
+    if (!needsPreview || !first?.path || !meta || meta.encrypted || localPreview?.input === first) return;
     let current = true;
-    setLocalPreview(undefined);
     void (async () => {
       try {
         const backend = await getBackend();
@@ -112,7 +131,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
       }
     })();
     return () => { current = false; };
-  }, [action, first, meta]);
+  }, [needsPreview, first, meta, localPreview]);
   const previewFile = first?.file ?? (localPreview?.input === first ? localPreview?.file : undefined);
   const previewBatch = action === 'render' && files.length > 1 ? files : undefined;
 
@@ -131,19 +150,16 @@ export function PdfPage({ action }: { action: PdfAction }) {
   };
 
   async function downloadText() {
-    if (!extracted?.length) return;
+    if (!pdfTask?.result || !extractedText) return;
     setOutputStatus('');
     setError(null);
     try {
-      const name = `${outputFileName}.txt`;
-      const outcome = await (await getBackend()).saveOutput(extracted, name, { directDownload: true });
-      if (outcome !== 'cancelled') setOutputStatus(`已导出 ${name}`);
+      const outcome = await useQueue.getState().saveOutput(pdfTask.id, 0, { directDownload: true, saveAgain: true });
+      if (outcome !== 'cancelled') setOutputStatus(`已导出 ${pdfTask.result.outputName}`);
     } catch {
       setError({ code: 'IO', message: '无法导出 TXT，请重试', retryable: true, desktopHint: false });
     }
   }
-
-  const outputFileName = files[0]?.name.replace(/\.pdf$/i, '') || 'document';
 
   const passwordBatch = passwordAction && files.length > 1;
   const ranges = useRanges ? parseRanges() : [];
@@ -171,7 +187,6 @@ export function PdfPage({ action }: { action: PdfAction }) {
     setBusy(true);
     setError(null);
     setResult(null);
-    setExtracted(null);
     const selector = { ranges, oddOnly: false, evenOnly: false };
 
     let task: TaskPayload;
@@ -207,12 +222,11 @@ export function PdfPage({ action }: { action: PdfAction }) {
     try {
       if ((task.kind === 'pdf.encrypt' || task.kind === 'pdf.decrypt') && files.length > 1) {
         const operation = task;
-        const backend = await getBackend();
         const results = await Promise.allSettled(files.map(async (input, index) => {
-          const out = await submitTask({ ...operation, input });
-          if (!out.savedOutputs) {
-            const stem = input.name.replace(/\.pdf$/i, '');
-            await backend.saveOutput(out.bytes, `${stem}-${index + 1}-${out.outputName}`, { directDownload: true });
+          const stem = input.name.replace(/\.pdf$/i, '');
+          const { id, result: out } = await submitTask({ ...operation, input }, { outputNamePrefix: `${stem}-${index + 1}-` });
+          if (taskOutputs(out).length && await useQueue.getState().saveOutput(id, 0, { directDownload: true }) === 'cancelled') {
+            throw new Error('未保存，可在任务中心重试');
           }
         }));
         const failures = results.flatMap((entry, index) => entry.status === 'rejected'
@@ -220,29 +234,25 @@ export function PdfPage({ action }: { action: PdfAction }) {
         setResult(`已处理 ${files.length - failures.length} / ${files.length} 份 PDF${failures.length ? `。${failures.join('；')}` : ''}`);
         return;
       }
-      const out = await submitTask(task, { onQueued: setTaskId });
+      const { id, result: out } = await submitTask(task, { onQueued: setTaskId });
       if (action === 'extractText') {
-        const textBytes = out.text ? new TextEncoder().encode(out.text) : out.bytes;
-        setExtracted(textBytes);
-        setResult(`已提取 ${textBytes.length} 字节文本`);
-      } else if (out.savedOutputs) {
-        const [firstOutput] = out.savedOutputs;
-        setResult(firstOutput
-          ? `已生成 ${firstOutput.path}${out.savedOutputs.length > 1 ? `（共 ${out.savedOutputs.length} 个文件）` : ''}`
-          : '选定页面没有可提取的嵌入图片');
+        setResult(`已提取 ${out.bytes.length} 字节文本`);
+      } else if (out.savedOutputs?.length) {
+        const firstOutput = out.savedOutputs[0]!;
+        setResult(`已生成 ${firstOutput.path}${out.savedOutputs.length > 1 ? `（共 ${out.savedOutputs.length} 个文件）` : ''}`);
       } else {
-        const outputs = out.outputs ?? [{ bytes: out.bytes, name: out.outputName }];
-        if (outputs.length === 0) {
+        const outputs = taskOutputs(out);
+        if (!outputs.some((output) => outputSize(output.bytes) > 0)) {
           setResult('选定页面没有可提取的嵌入图片');
           return;
         }
-        const backend = await getBackend();
+        const { saveOutput } = useQueue.getState();
         let saved = 0;
-        for (const item of outputs) {
-          if (await backend.saveOutput(item.bytes, item.name, { directDownload: true }) !== 'cancelled') saved++;
+        for (const index of outputs.keys()) {
+          if (await saveOutput(id, index, { directDownload: true }) !== 'cancelled') saved++;
         }
         if (outputs.length === 1 && saved) setResult(`已生成 ${out.outputName}（${formatBytes(out.bytes.length)}）`);
-        else if (saved) setResult(`已导出 ${saved} / ${outputs.length} 个文件`);
+        else setResult(`已导出 ${saved} / ${outputs.length} 个文件${saved < outputs.length ? '，可在任务中心保存其余文件。' : ''}`);
       }
     } catch (e) {
       setError(pdfError(e));
@@ -371,7 +381,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
         {(outputStatus || result) && <div className="notice info">{outputStatus || result}</div>}
       </div>
       {error && (runAction === null || runAction === action) && <ErrorBanner error={error} />}
-      {runAction === action && extracted && (
+      {runAction === action && action === 'extractText' && extractedText !== undefined && (
         <div className="card">
           <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
             <h2 style={{ margin: 0 }}>提取的文本</h2>
@@ -379,12 +389,12 @@ export function PdfPage({ action }: { action: PdfAction }) {
               className="ghost"
               type="button"
               onClick={() => void downloadText()}
-              disabled={extracted.length === 0}
+              disabled={!extractedText || pdfTask?.outputSaveStates?.[0] === 'saving'}
             >
               下载 TXT
             </button>
           </div>
-          {extracted.length > 0 && (
+          {extractedText.length > 0 && (
             <pre style={{ maxHeight: 320, overflow: 'auto' }} tabIndex={0} aria-label="PDF 提取文本">
               {extractedText}
             </pre>

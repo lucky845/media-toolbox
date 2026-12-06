@@ -16,6 +16,7 @@ on:
       - 'scripts/build/build-wasm.mjs'
       - 'scripts/build/copy-pdfjs.mjs'
       - 'scripts/build/copy-wasm.mjs'
+      - 'scripts/checks/check-release.mjs'
       - 'crates/wasm/**'
       - 'crates/core/**'
       - 'crates/ports/**'
@@ -55,6 +56,8 @@ jobs:
         uses: ./.github/actions/setup-wasm-bindgen
 
       - run: npm ci
+
+      - run: npm run check:release
 
       - name: build wasm
         run: |

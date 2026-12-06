@@ -11,6 +11,8 @@ import type { UnlistenFn } from '@tauri-apps/api/event';
 import { listen } from '@tauri-apps/api/event';
 import { invoke } from '@tauri-apps/api/core';
 import { open as openDialog, save as saveDialog } from '@tauri-apps/plugin-dialog';
+import { waitWithAbort } from '@/shared/waitWithAbort';
+import { outputSize } from '@/shared/byteBuffers';
 
 import type {
   Backend,
@@ -21,6 +23,8 @@ import type {
   PdfMeta,
   Limits,
   LogEntry,
+  OutputData,
+  OutputDirectoryWriter,
   Progress,
   RunOptions,
   TaskPayload,
@@ -49,42 +53,57 @@ interface DesktopLogEvent {
 export class DesktopBackend implements Backend {
   readonly kind = 'desktop' as const;
 
-  private capsCache: Capabilities | null = null;
+  private capabilitiesPromise?: Promise<Capabilities>;
   private limitsCache: Limits | null = null;
-  private unlisteners: UnlistenFn[] = [];
-  private listenersAttached = false;
+  private listenerRegistration?: Promise<UnlistenFn[]>;
+  private pendingSave = Promise.resolve();
 
-  private async attachListeners(): Promise<void> {
-    if (this.listenersAttached) return;
-    this.listenersAttached = true;
-    this.unlisteners.push(
-      await listen<DesktopProgressEvent>('task://progress', (ev) => {
-        this.progressHandlers.get(ev.payload.taskId)?.({
-          done: ev.payload.done,
-          total: ev.payload.total,
-          phase: ev.payload.phase,
-          unit: ev.payload.unit,
-        });
-      }),
-      await listen<DesktopLogEvent>('task://log', (ev) => {
+  private attachListeners(): Promise<UnlistenFn[]> {
+    if (!this.listenerRegistration) {
+      const registration = this.registerListeners();
+      this.listenerRegistration = registration;
+      void registration.catch(() => {
+        if (this.listenerRegistration === registration) this.listenerRegistration = undefined;
+      });
+    }
+    return this.listenerRegistration;
+  }
+
+  private async registerListeners(): Promise<UnlistenFn[]> {
+    const stopProgress = await listen<DesktopProgressEvent>('task://progress', (ev) => {
+      this.progressHandlers.get(ev.payload.taskId)?.({
+        done: ev.payload.done,
+        total: ev.payload.total,
+        phase: ev.payload.phase,
+        unit: ev.payload.unit,
+      });
+    });
+    try {
+      const stopLog = await listen<DesktopLogEvent>('task://log', (ev) => {
         this.logHandlers.get(ev.payload.taskId)?.({
           level: ev.payload.level,
           message: ev.payload.message,
           at: Date.now(),
         });
-      }),
-    );
+      });
+      return [stopProgress, stopLog];
+    } catch (error) {
+      stopProgress();
+      throw error;
+    }
   }
 
   private progressHandlers = new Map<string, (p: Progress) => void>();
   private logHandlers = new Map<string, (e: LogEntry) => void>();
 
-  async capabilities(): Promise<Capabilities> {
-    if (this.capsCache) return this.capsCache;
-    await this.attachListeners();
-    const caps = await invoke<Capabilities>('probe_capabilities');
-    this.capsCache = caps;
-    return caps;
+  capabilities(): Promise<Capabilities> {
+    this.capabilitiesPromise ??= this.attachListeners()
+      .then(() => invoke<Capabilities>('probe_capabilities'))
+      .catch((error) => {
+        this.capabilitiesPromise = undefined;
+        throw error;
+      });
+    return this.capabilitiesPromise;
   }
 
   async limits(): Promise<Limits> {
@@ -143,7 +162,7 @@ export class DesktopBackend implements Backend {
         });
 
         const name = r.outputPath.split(/[\\/]/).pop() ?? 'output';
-        const preview = r.outputBytes <= 8 * 1024 * 1024 && r.meta.outFormat !== 'qoi'
+        const preview = opts.preview !== false && r.outputBytes <= 8 * 1024 * 1024 && r.meta.outFormat !== 'qoi' && r.meta.outFormat !== 'tiff'
           ? await invoke<ArrayBuffer>('read_output_preview', { path: r.outputPath }).catch(() => undefined)
           : undefined;
         return {
@@ -273,13 +292,28 @@ export class DesktopBackend implements Backend {
   }
 
   /** PDF 探测：桌面读取路径，Rust 只返回元数据。 */
-  async probePdf(ref: InputRef): Promise<PdfMeta> {
+  async probePdf(ref: InputRef, signal?: AbortSignal): Promise<PdfMeta> {
+    signal?.throwIfAborted();
     if (!ref.path) throw { code: 'INVALID_PARAMS', message: '桌面端 PDF 探测需要文件路径', retryable: false, desktopHint: false } satisfies ToolError;
-    return invoke('pdf_probe', { inputPath: ref.path });
+    return waitWithAbort(invoke<PdfMeta>('pdf_probe', { inputPath: ref.path }), signal);
+  }
+
+  async probePdfWithPreview(ref: InputRef, signal: AbortSignal): Promise<{ meta: PdfMeta; file?: File }> {
+    signal.throwIfAborted();
+    const response = await waitWithAbort(invoke<ArrayBuffer>('pdf_probe_preview', { inputPath: ref.path }), signal);
+    signal.throwIfAborted();
+    const trailer = response.byteLength - 4;
+    const metadataStart = trailer - new DataView(response).getUint32(trailer, true);
+    const meta = JSON.parse(new TextDecoder().decode(new Uint8Array(response, metadataStart, trailer - metadataStart))) as PdfMeta;
+    const file = metadataStart > 0
+      ? new File([new Uint8Array(response, 0, metadataStart)], ref.name, { type: 'application/pdf' })
+      : undefined;
+    return { meta, file };
   }
 
   /** 图片探测：桌面读取路径，Rust 只返回元数据。 */
-  async probe(ref: InputRef): Promise<ImageMeta> {
+  async probe(ref: InputRef, signal?: AbortSignal): Promise<ImageMeta> {
+    signal?.throwIfAborted();
     if (!ref.path) {
       throw {
         code: 'INVALID_PARAMS',
@@ -288,11 +322,12 @@ export class DesktopBackend implements Backend {
         desktopHint: false,
       } satisfies ToolError;
     }
-    return invoke('image_probe', { inputPath: ref.path });
+    return waitWithAbort(invoke<ImageMeta>('image_probe', { inputPath: ref.path }), signal);
   }
 
   /** 视频探测：桌面走 ffprobe command（只解元数据） */
-  async probeVideo(ref: InputRef): Promise<VideoProbeResult> {
+  async probeVideo(ref: InputRef, signal?: AbortSignal): Promise<VideoProbeResult> {
+    signal?.throwIfAborted();
     if (!ref.path) {
       throw {
         code: 'INVALID_PARAMS',
@@ -301,14 +336,14 @@ export class DesktopBackend implements Backend {
         desktopHint: false,
       } satisfies ToolError;
     }
-    const r = await invoke<{
+    const r = await waitWithAbort(invoke<{
       codec: string;
       width: number;
       height: number;
       durationSec: number;
       formatName: string;
       hasAudio: boolean;
-    }>('video_probe', { args: { inputPath: ref.path } });
+    }>('video_probe', { args: { inputPath: ref.path } }), signal);
     return {
       codec: r.codec,
       width: r.width,
@@ -349,13 +384,28 @@ export class DesktopBackend implements Backend {
     return invoke('pdf_read_preview', { inputPath: ref.path });
   }
 
-  async saveOutput(bytes: Uint8Array, name: string): Promise<'downloaded' | 'saved' | 'cancelled'> {
+  async pickOutputDirectory(): Promise<OutputDirectoryWriter | null> {
+    const directory = await openDialog({ directory: true, multiple: false });
+    if (!directory) return null;
+    const encodedDirectory = encodeURIComponent(directory);
+    return async (bytes, name) => invoke<string>('write_output_in_directory', bytes instanceof Blob ? await bytes.arrayBuffer() : bytes, {
+      headers: { 'x-output-path': encodedDirectory, 'x-output-name': encodeURIComponent(name) },
+    });
+  }
+
+  async saveOutput(bytes: OutputData, name: string): Promise<'saved' | 'cancelled'> {
     // 桌面 command（视频等）可能已由 Rust 直接写盘，回传空字节占位；此时不再弹保存框。
-    if (bytes.length === 0) return 'saved';
-    const target = await saveDialog({ defaultPath: name });
-    if (!target) return 'cancelled';
-    await invoke('write_output_file', { path: target, data: Array.from(bytes) });
-    return 'saved';
+    if (outputSize(bytes) === 0) return 'saved';
+    const saving = this.pendingSave.then(async (): Promise<'saved' | 'cancelled'> => {
+      const target = await saveDialog({ defaultPath: name });
+      if (!target) return 'cancelled';
+      await invoke('write_output_file', bytes instanceof Blob ? await bytes.arrayBuffer() : bytes, {
+        headers: { 'x-output-path': encodeURIComponent(target) },
+      });
+      return 'saved';
+    });
+    this.pendingSave = saving.then(() => undefined, () => undefined);
+    return saving;
   }
 
   openLibreOfficeDownload(): Promise<void> {
@@ -363,9 +413,11 @@ export class DesktopBackend implements Backend {
   }
 
   dispose(): void {
-    for (const u of this.unlisteners) u();
-    this.unlisteners = [];
-    this.listenersAttached = false;
+    const registration = this.listenerRegistration;
+    this.listenerRegistration = undefined;
+    void registration?.then((unlisteners) => {
+      for (const unlisten of unlisteners) unlisten();
+    }, () => undefined);
     this.progressHandlers.clear();
     this.logHandlers.clear();
   }

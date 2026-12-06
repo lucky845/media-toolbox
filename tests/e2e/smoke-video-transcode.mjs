@@ -19,6 +19,10 @@ const audioHashes = (file) => JSON.parse(ff('ffprobe', [
 const presentationTimes = (file) => JSON.parse(ff('ffprobe', [
   '-select_streams', 'v:0', '-show_frames', '-show_entries', 'frame=best_effort_timestamp_time', '-of', 'json', file,
 ])).frames.map((frame) => Number(frame.best_effort_timestamp_time));
+const firstFramePixels = (file) => execFileSync('ffmpeg', [
+  '-v', 'error', '-i', file, '-frames:v', '1', '-vf', 'scale=12:16:flags=area',
+  '-pix_fmt', 'rgb24', '-f', 'rawvideo', 'pipe:1',
+]);
 
 const dir = await mkdtemp(join(tmpdir(), 'media-toolbox-video-smoke-'));
 let browser;
@@ -39,7 +43,9 @@ try {
   assert(sourceAudio.length > 0 && sourceAudio.every(Boolean), 'Fixture must carry AAC packets');
 
   // Branded Chrome allows H.264 even where the bundled Chromium lacks it.
-  browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL ?? 'chrome' });
+  const channel = process.env.PLAYWRIGHT_CHANNEL ?? 'chrome';
+  browser = await chromium.launch({ channel });
+  console.log(`Browser: ${channel} ${browser.version()}`);
   const page = await browser.newPage({ acceptDownloads: true });
   const errors = [];
   page.on('pageerror', (error) => errors.push(error.message));
@@ -113,6 +119,52 @@ try {
       console.log(label + ': ' + video.nb_read_frames + ' ' + video.codec_name + ' frames, ' +
         actual.format.duration + 's, ' + (audioCodec ?? 'no audio'));
     }
+
+    for (const { angle, container, scale } of [
+      { angle: 90, container: 'mp4', scale: 50 },
+      { angle: -90, container: 'webm', scale: 50 },
+      { angle: 180, container: 'mp4', scale: 100 },
+    ]) {
+      const rotatedInput = join(dir, `rotation-${angle}.mp4`);
+      ff('ffmpeg', ['-display_rotation', String(angle), '-i', input, '-c', 'copy', rotatedInput]);
+      const size = Math.abs(angle) === 90
+        ? [sourceVideo.height, sourceVideo.width]
+        : [sourceVideo.width, sourceVideo.height];
+      await fileInput.setInputFiles(rotatedInput);
+      await page.getByText(size.join(' × '), { exact: true }).waitFor({ timeout: 5_000 });
+      await page.getByLabel('输出容器').selectOption(container);
+      await page.getByLabel('尺寸缩放（%）').fill(String(scale));
+      await page.getByLabel('帧率（0=源帧率）').fill('0');
+      const [download] = await Promise.all([page.waitForEvent('download', { timeout: 20_000 }), run.click()]);
+      const output = join(dir, `rotation-${angle}-output.${container}`);
+      await download.saveAs(output);
+      const video = stream(probe(output), 'video');
+      assert.deepEqual([video.width, video.height], size.map((side) => side * scale / 100));
+      assert(!video.side_data_list?.some((side) => side.rotation), 'Output rotation should be stored in pixels');
+      const actual = firstFramePixels(output);
+      const expected = firstFramePixels(rotatedInput);
+      assert.equal(actual.length, expected.length);
+      const meanError = actual.reduce((sum, value, i) => sum + Math.abs(value - expected[i]), 0) / actual.length;
+      assert(meanError < 18, `Rotation ${angle}: first frame has the wrong orientation (RGB error ${meanError})`);
+      console.log(`${container}: ${angle}° → ${video.width}×${video.height}, first-frame RGB error ${meanError.toFixed(2)}`);
+    }
+
+    const fragmented = join(dir, 'fragmented.mp4');
+    ff('ffmpeg', ['-i', input, '-c', 'copy', '-movflags', '+empty_moov+default_base_moof', '-frag_duration', '400000', fragmented]);
+    await fileInput.setInputFiles(fragmented);
+    await page.getByText('320 × 180', { exact: true }).waitFor({ timeout: 5_000 });
+    await page.getByLabel('输出容器').selectOption('mp4');
+    await page.getByRole('checkbox', { name: /保留音轨/ }).setChecked(true);
+    const [fragmentedDownload] = await Promise.all([page.waitForEvent('download', { timeout: 20_000 }), run.click()]);
+    const fragmentedOutput = join(dir, 'fragmented-output.mp4');
+    await fragmentedDownload.saveAs(fragmentedOutput);
+    assert.equal(Number(stream(probe(fragmentedOutput), 'video').nb_read_frames), sourceTimes.length);
+    const fragmentAudio = audioHashes(fragmented);
+    const outputAudio = audioHashes(fragmentedOutput);
+    assert.ok(outputAudio.length >= fragmentAudio.length - 1);
+    assert.deepEqual(outputAudio, fragmentAudio.slice(fragmentAudio.length - outputAudio.length));
+    ff('ffmpeg', ['-xerror', '-i', fragmentedOutput, '-f', 'null', '-']);
+    console.log(`fragmented MP4: ${sourceTimes.length} frames and ${outputAudio.length} matching AAC packets`);
     assert.deepEqual(errors, [], 'Unexpected browser page errors');
   } catch (error) {
     console.error('Browser diagnostics:', { errors, page: await page.locator('body').innerText({ timeout: 2000 }).catch(() => '') });

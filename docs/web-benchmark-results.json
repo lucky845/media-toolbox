@@ -1,0 +1,166 @@
+{
+  "environment": {
+    "generatedAt": "2026-12-06T06:50:21.899Z",
+    "platform": "darwin",
+    "osRelease": "24.6.0",
+    "arch": "arm64",
+    "cpu": "Apple M1 Pro",
+    "node": "v26.13.1",
+    "chromium": "159.0.8154.6",
+    "ffmpeg": "ffmpeg version 9.1 Copyright (c) 2000-2026 the FFmpeg developers",
+    "iterations": 3,
+    "sampleIntervalMs": 50
+  },
+  "cases": {
+    "image-batch": {
+      "input": {
+        "count": 8,
+        "width": 2400,
+        "height": 1600,
+        "bytes": 1766272
+      },
+      "medianMs": 1654,
+      "samples": [
+        {
+          "elapsedMs": 1654,
+          "pageHeapGrowthBytes": 2426312,
+          "pageBackingStorageGrowthBytes": 6274814,
+          "outputs": 8
+        },
+        {
+          "elapsedMs": 1646,
+          "pageHeapGrowthBytes": 2425256,
+          "pageBackingStorageGrowthBytes": 6274814,
+          "outputs": 8
+        },
+        {
+          "elapsedMs": 1666,
+          "pageHeapGrowthBytes": 2426056,
+          "pageBackingStorageGrowthBytes": 6274814,
+          "outputs": 8
+        }
+      ]
+    },
+    "pdf-export": {
+      "input": {
+        "pages": 30,
+        "dpi": 120,
+        "bytes": 7152,
+        "format": "png",
+        "destination": "OPFS"
+      },
+      "medianMs": 861,
+      "samples": [
+        {
+          "elapsedMs": 864,
+          "pageHeapGrowthBytes": 1659364,
+          "pageBackingStorageGrowthBytes": 55020,
+          "outputBytes": 1539477
+        },
+        {
+          "elapsedMs": 861,
+          "pageHeapGrowthBytes": 1446788,
+          "pageBackingStorageGrowthBytes": 55020,
+          "outputBytes": 1539477
+        },
+        {
+          "elapsedMs": 858,
+          "pageHeapGrowthBytes": 1549580,
+          "pageBackingStorageGrowthBytes": 55030,
+          "outputBytes": 1539477
+        }
+      ]
+    },
+    "video-transcode": {
+      "input": {
+        "width": 1920,
+        "height": 1080,
+        "seconds": 12,
+        "fps": 30,
+        "bytes": 12966887,
+        "output": "960×540 WebM"
+      },
+      "medianMs": 1275,
+      "samples": [
+        {
+          "elapsedMs": 1275,
+          "pageHeapGrowthBytes": 1455900,
+          "pageBackingStorageGrowthBytes": 24172765,
+          "probeMs": 33,
+          "outputBytes": 2117002,
+          "wholeFileReads": 0,
+          "sliceBytes": 13703610,
+          "largestSliceBytes": 524288
+        },
+        {
+          "elapsedMs": 1308,
+          "pageHeapGrowthBytes": 1460500,
+          "pageBackingStorageGrowthBytes": 24172785,
+          "probeMs": 32,
+          "outputBytes": 2117002,
+          "wholeFileReads": 0,
+          "sliceBytes": 13703610,
+          "largestSliceBytes": 524288
+        },
+        {
+          "elapsedMs": 1263,
+          "pageHeapGrowthBytes": 1459440,
+          "pageBackingStorageGrowthBytes": 24172777,
+          "probeMs": 35,
+          "outputBytes": 2117002,
+          "wholeFileReads": 0,
+          "sliceBytes": 13703610,
+          "largestSliceBytes": 524288
+        }
+      ]
+    },
+    "offline-install": {
+      "input": {
+        "origin": "IPv4 loopback",
+        "context": "fresh browser context"
+      },
+      "medianMs": 256,
+      "samples": [
+        {
+          "elapsedMs": 256,
+          "pageHeapGrowthBytes": 2980472,
+          "pageBackingStorageGrowthBytes": 353248
+        },
+        {
+          "elapsedMs": 255,
+          "pageHeapGrowthBytes": 2984116,
+          "pageBackingStorageGrowthBytes": 353247
+        },
+        {
+          "elapsedMs": 257,
+          "pageHeapGrowthBytes": 2980552,
+          "pageBackingStorageGrowthBytes": 353247
+        }
+      ]
+    },
+    "offline-reload": {
+      "input": {
+        "network": "offline",
+        "context": "after install"
+      },
+      "medianMs": 77,
+      "samples": [
+        {
+          "elapsedMs": 76,
+          "pageHeapGrowthBytes": 2279540,
+          "pageBackingStorageGrowthBytes": 346186
+        },
+        {
+          "elapsedMs": 77,
+          "pageHeapGrowthBytes": 2279548,
+          "pageBackingStorageGrowthBytes": 346186
+        },
+        {
+          "elapsedMs": 79,
+          "pageHeapGrowthBytes": 2279488,
+          "pageBackingStorageGrowthBytes": 346185
+        }
+      ]
+    }
+  }
+}

@@ -4,6 +4,7 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
+import { rm } from 'node:fs/promises';
 
 const here = dirname(fileURLToPath(import.meta.url));
 
@@ -14,6 +15,7 @@ const here = dirname(fileURLToPath(import.meta.url));
 function versionWasmPairs(): Plugin {
   const versions: Record<string, string> = {};
   const assets = new Map<string, Buffer>();
+  const unversionedFiles: string[] = [];
   // 应用版本来自 package.json，只读一次。
   const pkgVersion = JSON.parse(readFileSync(resolve(here, 'package.json'), 'utf8')).version;
   return {
@@ -31,6 +33,7 @@ function versionWasmPairs(): Plugin {
         const version = digest.digest('hex').slice(0, 16);
         versions[kind] = version;
         names.forEach((name, i) => assets.set(`wasm/${version}/${name}`, contents[i]!));
+        unversionedFiles.push(...names);
       }
       return {
         define: {
@@ -42,6 +45,11 @@ function versionWasmPairs(): Plugin {
     },
     generateBundle() {
       for (const [fileName, source] of assets) this.emitFile({ type: 'asset', fileName, source });
+    },
+    async writeBundle({ dir }) {
+      if (!dir) return;
+      // Vite also copies public/ into the output. Drop only the files emitted under a hash.
+      await Promise.all(unversionedFiles.map((name) => rm(resolve(here, dir, 'wasm', name), { force: true })));
     },
   };
 }

@@ -8,23 +8,26 @@
 
 | 文件 | 触发 | 作用 |
 |---|---|---|
-| `ci.yml` | push / PR（纯文档改动除外） | 静态检查 + 测试 + 构建 + 基准 |
+| `ci.yml` | push / PR（纯文档改动除外） | 构建、版本校验、跨平台浏览器回归与性能基准 |
 | `deploy-pages.yml` | push 到 `main`（纯文档改动除外） | 构建并部署 Web 在线版 |
-| `release-desktop.yml` | 推送 `v*.*.*` 标签，或在默认分支手动运行 | 共用 [桌面构建矩阵](../.github/workflows/build-desktop.yml)。推送标签时发布 Release，手动运行时核验安装包并预热缓存 |
+| `release-desktop.yml` | 推送 `v*.*.*` 标签，或在默认分支手动运行 | 共用 [桌面构建矩阵](../.github/workflows/build-desktop.yml)。标签构建上传到 Release 草稿；手动运行核验安装包并预热缓存 |
 
 纯文档改动会被 `ci.yml` 的 `paths-ignore` 跳过，也不在 `deploy-pages.yml` 的站点输入白名单中。
-`docs/` 下的 `wasm-size.json` 与 `benchmark-results.json` 仍会触发 `ci.yml`。
+`docs/` 下的 `wasm-size.json`、`benchmark-results.json` 和 `web-benchmark-results.json` 仍会触发 `ci.yml`。
 
 跳过的前提是 main 未配置必需的 required checks；若将来加了分支保护，需要为这些
 工作流补一个「总是成功」的占位 job，否则纯文档 PR 会卡在 pending。
 
-**发布一个版本的做法**：版本号五处同步（`package.json`、`package-lock.json`、
-`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock`）、补
-`CHANGELOG.md`、提交后打 annotated tag 并推送 tag，桌面端由工作流产出安装包。
+CI 将本次运行的核心与 Web 性能样本上传为 `performance-baselines` 工件。比较耗时需使用同样的样例和运行环境，CI 校验任务与输出，不设置毫秒阈值。[性能基准](benchmarks.md)
 
-合并到 `main` 会同时更新在线版，因此**桌面包与网页端应是同一份代码**。
+## 2. 发布清单
 
-## 2. 一次性设置
+1. 同步 `package.json`、`package-lock.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.lock` 与 `CHANGELOG.md`。用 `npm run check:release -- vX.Y.Z` 核对候选标签。
+2. 合并到 `main` 后确认常规 CI、跨平台浏览器回归和 Pages 部署。运行默认分支的 `release-desktop.yml`，确认三个目标平台的原生命令测试与安装包检查通过。
+3. 对通过验证的同一提交打 annotated tag 并推送。标签触发桌面构建，将安装包上传到 Release 草稿。Pages 由 `main` 部署。
+4. 核对草稿资产包含 macOS arm64 的 DMG/应用归档、Windows x64 的 MSI、Linux x64 的 DEB/AppImage，再公开 Release。资产名称采用 `MediaToolbox-<版本>-<平台>-<架构>.<扩展名>`。
+
+### 仓库设置
 
 以下属于仓库设置，不在代码里：
 
@@ -43,6 +46,7 @@ CI 里跑的闸门，本地可单独执行：
 | `check-no-branching.mjs` | `src/features/`、`src/components/`、`src/app/layout/` 禁止 `@tauri-apps/`、`isTauri`、`window.__TAURI__` | 在图片页写 `if (isTauri) invoke(...)` |
 | `check-external-domains.mjs` | `dist/**` 里的外链只允许本项目域名与 Release 链接 | 引了 CDN 字体 |
 | `check-budget.mjs` | `BUDGET.md` §4 的阈值 | wasm 体积超预算 |
+| `check-release.mjs` | Web、桌面、锁文件、更新日志和发布标签版本一致 | 标签版本与 Tauri 版本有出入 |
 | `check-notices.mjs` | `THIRD_PARTY_NOTICES.md` 必含 `@ffmpeg/core` 的 GPL 声明与源码地址 | 把可选组件从清单删了 |
 | `licenses`（cargo-deny） | Rust 依赖许可证白名单 | 引入 GPL crate |
 
@@ -95,7 +99,7 @@ GitHub Actions 标准托管 runner 对公共仓库免费。私有仓库受分钟
 |---|---|---|
 | `ci.yml` | push / PR，忽略纯文档改动 | 质量闸门跟随每次代码提交 |
 | `deploy-pages.yml` | 仅产物相关路径变化 | 白名单见工作流 `paths` |
-| `release-desktop.yml` | `v*.*.*` 标签或默认分支手动运行 | 标签触发发布，手动运行验证并预热缓存 |
+| `release-desktop.yml` | `v*.*.*` 标签或默认分支手动运行 | 标签生成发布草稿，手动运行验证并预热缓存 |
 
 `deploy-pages` 用**白名单**而非忽略清单：站点只由 `src/`、`public/`、构建配置与
 `crates/{core,ports,wasm}` 决定，其余改动不该重新部署。
@@ -107,4 +111,4 @@ GitHub Actions 标准托管 runner 对公共仓库免费。私有仓库受分钟
 | 体积闸门失败 | 先看是哪一项超阈值；若确属合理增长，改 `BUDGET.md` 与脚本里的阈值，并在 PR 说明理由 |
 | `wasm-bindgen` 版本报错 | 本地装 `cargo install wasm-bindgen-cli --version <Cargo.lock 里的版本>` |
 | 本机 wasm 构建报 `can't find crate for std` | 本机 rustc 缺 wasm32 target。用带该 target 的工具链（如 rustup 的 stable）构建 |
-| Pages 部署成功但页面仍旧 | 多为 Service Worker 缓存；刷新或注销 SW 后重试 |
+| Pages 部署后旧标签页仍显示原版本 | 新版提示出现后先保存结果，再关闭所有工具箱标签页并重新打开 |

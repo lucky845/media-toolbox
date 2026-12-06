@@ -80,6 +80,8 @@ jobs:
 
       - run: npm ci
 
+      - run: npm run check:release
+
       - run: npx tsc --noEmit
 
       - run: npx vitest run
@@ -101,9 +103,6 @@ jobs:
 
       - name: PDF 双端一致性（native vs wasm 逐字节相等）
         run: node scripts/verify/run-pdf-conformance.mjs
-
-      - name: B1 基准（12 MP lanczos，native vs wasm，结果入 docs/benchmark-results.json）
-        run: node scripts/verify/benchmark.mjs
 
       - run: npm run build  # tsc + vite + SW 编译
 
@@ -130,8 +129,34 @@ jobs:
       - name: 安装 Playwright Chromium（含系统依赖）
         run: npx playwright install --with-deps chromium
 
-      - name: 端到端测试（真实 Chromium，全部 11 个脚本）
+      - name: 端到端测试（真实 Chromium）
         run: npm run test:e2e
+
+      - name: 性能基准（Rust、WASM、Chromium）
+        run: |
+          if ! (ffmpeg -hide_banner -encoders 2>/dev/null | grep -w libx264 >/dev/null); then
+            sudo apt-get update
+            sudo apt-get install -y ffmpeg
+          fi
+          npm run bench:core
+          npm run bench:web
+
+      - name: 上传性能基准
+        uses: actions/upload-artifact@v4
+        with:
+          name: performance-baselines
+          path: |
+            docs/benchmark-results.json
+            docs/web-benchmark-results.json
+          if-no-files-found: error
+
+      - name: 上传跨平台测试用构建
+        uses: actions/upload-artifact@v4
+        with:
+          name: web-compatibility-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
 
       - name: 上传体积报告
         uses: actions/upload-artifact@v4
@@ -139,6 +164,39 @@ jobs:
           name: wasm-size
           path: docs/wasm-size.json
           if-no-files-found: warn
+
+  web-compatibility:
+    name: web compatibility (${{ matrix.os }}, ${{ matrix.browser }})
+    needs: web
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            browser: firefox
+          - os: macos-latest
+            browser: webkit
+          - os: windows-latest
+            browser: chromium
+    env:
+      PLAYWRIGHT_BROWSER: ${{ matrix.browser }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - uses: actions/download-artifact@v4
+        with:
+          name: web-compatibility-dist
+          path: dist/
+      - if: runner.os == 'Linux'
+        run: npx playwright install --with-deps ${{ matrix.browser }}
+      - if: runner.os != 'Linux'
+        run: npx playwright install ${{ matrix.browser }}
+      - run: npm run test:e2e -- compatibility
 
   licenses:
     name: license scan

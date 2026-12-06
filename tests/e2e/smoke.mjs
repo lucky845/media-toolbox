@@ -3,6 +3,7 @@
 // 为什么是 .mjs 而不是 vitest：需要在真实的 Vite 产物上跑（含 worker + wasm），
 // 而 vitest 的 jsdom 环境没有 Worker 与 wasm 流式编译。
 
+import assert from 'node:assert/strict';
 import { chromium } from 'playwright';
 
 const base = process.argv[2] ?? 'http://localhost:4173';
@@ -10,6 +11,7 @@ const fixture = process.argv[3] ?? 'tests/fixtures/gradient.png';
 
 const browser = await chromium.launch();
 const page = await browser.newPage();
+await page.addInitScript(() => Object.defineProperty(window, 'showSaveFilePicker', { value: undefined }));
 
 const consoleErrors = [];
 const external = [];
@@ -49,9 +51,30 @@ await runBtn.click();
 await page.waitForSelector('.task.succeeded', { timeout: 40_000 });
 const taskText = await page.locator('.task.succeeded').first().innerText();
 
+const reloadPrompt = page.waitForEvent('dialog', { timeout: 5_000 });
+await page.evaluate(() => { setTimeout(() => location.reload(), 0); });
+const confirmation = await reloadPrompt;
+assert.equal(confirmation.type(), 'beforeunload');
+await confirmation.dismiss();
+await page.locator('.task.succeeded').getByText(/待保存/).waitFor();
+
 // ---- 5. 检查页面无外链 ----
 await page.goto(`${base}/#/help`, { waitUntil: 'networkidle' });
 const helpText = (await page.locator('main').innerText()).slice(0, 400);
+
+await page.getByRole('link', { name: '任务中心', exact: true }).click();
+await Promise.all([
+  page.waitForEvent('download'),
+  page.locator('.task.succeeded').getByRole('button', { name: '保存', exact: true }).click(),
+]);
+await page.locator('.task.succeeded').getByText(/已发起下载/).waitFor();
+const unexpectedDialogs = [];
+page.on('dialog', async (dialog) => {
+  unexpectedDialogs.push(dialog.type());
+  await dialog.accept();
+});
+await page.reload();
+assert.deepEqual(unexpectedDialogs, []);
 
 const result = {
   meta: metaText.replace(/\n+/g, ' | '),

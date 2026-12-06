@@ -1,21 +1,21 @@
 {
-  "generatedAt": "2026-12-02T09:40:03.982Z",
+  "generatedAt": "2026-12-06T06:40:55.708Z",
   "note": "由 scripts/build/build-wasm.mjs 生成；docs/BUDGET.md 的 [待测] 项以此为准",
   "packages": [
     {
       "pkg": "core_image",
       "feature": "image",
-      "raw": 1211852,
-      "gzip": 429660,
-      "brotli": 334901,
+      "raw": 1211979,
+      "gzip": 430542,
+      "brotli": 335249,
       "optApplied": true
     },
     {
       "pkg": "core_doc",
       "feature": "doc,video,office",
-      "raw": 1919168,
-      "gzip": 752569,
-      "brotli": 581333,
+      "raw": 1919336,
+      "gzip": 753855,
+      "brotli": 580772,
       "optApplied": true
     }
   ]

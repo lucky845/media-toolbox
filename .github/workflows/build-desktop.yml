@@ -39,6 +39,8 @@ jobs:
           node-version: 22
           cache: npm
 
+      - run: npm run check:release
+
       - name: Linux 系统依赖（WebKitGTK 4.1 + 打包工具）
         if: runner.os == 'Linux'
         run: |
@@ -86,6 +88,9 @@ jobs:
           path: src-tauri/sidecar
           key: ${{ steps.sidecar-cache.outputs.cache-primary-key }}
 
+      - name: 运行本机桌面回归（使用安装包的 FFmpeg 和 ffprobe）
+        run: npm run test:desktop -- ${{ matrix.target }}
+
       - name: 生成 release 用合并配置（base + sidecar externalBin）
         shell: bash
         run: |
@@ -99,14 +104,13 @@ jobs:
               json.dump(config, output)
           PY
 
-      - name: 构建前端
-        run: npx vite build
-
+      # Tauri 的 beforeBuildCommand 已执行完整的 npm run build。
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ inputs.publish && github.token || '' }}
         with:
           tagName: ${{ inputs.publish && github.ref_name || '' }}
+          releaseDraft: true
           productName: 'MediaToolbox'
           assetNamePattern: ${{ matrix.asset_pattern }}
           releaseName: '本地多媒体工具箱 ${{ github.ref_name }}'

@@ -4,7 +4,7 @@
 //!
 //! 缩放拆成「水平 → 垂直」两遍，每遍是 1D 卷积。相比 2D 卷积：
 //! - 复杂度从 `O(Wout*Hout*r²)` 降到 `O(Wout*Hin*r + Wout*Hout*r)`；
-//! - 中间缓冲是 `Wout × Hin × 4` 个 `f32`，可按输入行分块并行，块之间不重叠。
+//! - 水平采样的结果按垂直采样需要的源行分批缓存，每批最多占用 4 MiB。
 //!
 //! ## 确定性（双端字节相等的前提）
 //!
@@ -23,6 +23,8 @@ use crate::common::math::quantize_u8;
 use crate::image::decode::RasterImage;
 use crate::image::params::Filter;
 use media_ports::{Parallel, Phase, Progress, ProgressSink, Result, Unit};
+
+const MAX_BATCH_FLOATS: usize = 1_048_576;
 
 /// 一次缩放任务的可选进度回调。
 pub struct ResizeCtx<'a> {
@@ -77,7 +79,9 @@ impl TapTable {
             let count = (last - first + 1).min(taps);
             starts.push(first);
 
-            let mut row = vec![0f32; taps];
+            let offset = weights.len();
+            weights.resize(offset + taps, 0.0);
+            let row = &mut weights[offset..];
             let mut sum = 0f32;
             for (k, slot) in row.iter_mut().enumerate().take(count) {
                 let i = (first + k).min(src - 1);
@@ -96,13 +100,67 @@ impl TapTable {
                     *w /= sum;
                 }
             }
-            weights.extend_from_slice(&row);
         }
 
         TapTable {
             taps,
             starts,
             weights,
+        }
+    }
+
+    fn row(&self, output: usize) -> (usize, &[f32]) {
+        let offset = output * self.taps;
+        (
+            self.starts[output],
+            &self.weights[offset..offset + self.taps],
+        )
+    }
+
+    fn source_end(&self, output: usize, source_len: usize) -> usize {
+        (self.starts[output] + self.taps).min(source_len)
+    }
+}
+
+#[inline]
+fn horizontal_pixel(row: &[u8], width: usize, (first, weights): (usize, &[f32])) -> [f32; 4] {
+    let mut acc = [0.0; 4];
+    for (k, &weight) in weights.iter().enumerate() {
+        if weight == 0.0 {
+            continue;
+        }
+        let offset = (first + k).min(width - 1) * 4;
+        let pixel = &row[offset..offset + 4];
+        acc[0] += pixel[0] as f32 * weight;
+        acc[1] += pixel[1] as f32 * weight;
+        acc[2] += pixel[2] as f32 * weight;
+        acc[3] += pixel[3] as f32 * weight;
+    }
+    acc
+}
+
+#[inline]
+fn vertical_row(
+    output: &mut [u8],
+    height: usize,
+    (first, weights): (usize, &[f32]),
+    horizontal: impl Fn(usize, usize) -> [f32; 4],
+) {
+    for (x, pixel) in output.chunks_exact_mut(4).enumerate() {
+        let mut acc = [0.0; 4];
+        for (k, &weight) in weights.iter().enumerate() {
+            if weight == 0.0 {
+                continue;
+            }
+            let y = (first + k).min(height - 1);
+            let sample = horizontal(y, x);
+            acc[0] += sample[0] * weight;
+            acc[1] += sample[1] * weight;
+            acc[2] += sample[2] * weight;
+            acc[3] += sample[3] * weight;
+        }
+        for c in 0..4 {
+            pixel[c] = quantize_u8(acc[c] / 255.0);
         }
     }
 }
@@ -131,13 +189,6 @@ pub fn resize<P: Parallel>(
         .checked_mul(dh)
         .ok_or_else(|| media_ports::ToolError::invalid("缩放尺寸过大"))? as u64;
 
-    // Bound float scratch by processing vertical output rows in batches. Each batch
-    // owns every source row its taps can reach, and rows are released before the
-    // next batch starts.
-    const MAX_BATCH_FLOATS: usize = 1_048_576;
-    let h_taps = TapTable::build(sw, dw, filter);
-    let v_taps = TapTable::build(sh, dh, filter);
-    let src = &img.data;
     let row_len = dw
         .checked_mul(4)
         .ok_or_else(|| media_ports::ToolError::invalid("缩放尺寸过大"))?;
@@ -149,86 +200,74 @@ pub fn resize<P: Parallel>(
             "缩放宽度超过临时缓冲区限制",
         ));
     }
-    let max_rows = (MAX_BATCH_FLOATS / row_len.max(1)).max(1);
+    let h_taps = TapTable::build(sw, dw, filter);
+    let v_taps = TapTable::build(sh, dh, filter);
+    let source_stride = sw * 4;
+    let source_row = |y| &img.data[y * source_stride..(y + 1) * source_stride];
     let mut out = vec![0u8; out_len];
-    let out_chunk = row_len;
+    let max_columns = MAX_BATCH_FLOATS / 4 / v_taps.taps;
 
-    for batch_start in (0..dh).step_by(max_rows) {
-        let batch_end = batch_start.saturating_add(max_rows).min(dh);
-        let mut min_source = sh;
-        let mut max_source = 0usize;
-        for oy in batch_start..batch_end {
-            let first = v_taps.starts[oy];
-            let wbase = oy * v_taps.taps;
-            for k in 0..v_taps.taps {
-                if v_taps.weights[wbase + k] != 0.0 {
-                    let iy = (first + k).min(sh - 1);
-                    min_source = min_source.min(iy);
-                    max_source = max_source.max(iy + 1);
+    if max_columns == 0 {
+        // An extremely tall source can require more than the budget for one column.
+        parallel.for_each_chunk_mut(&mut out, row_len, &|start, row| {
+            vertical_row(row, sh, v_taps.row(start / row_len), |y, x| {
+                horizontal_pixel(source_row(y), sw, h_taps.row(x))
+            });
+        });
+    } else {
+        // Strong vertical downscaling may require a narrower tile to fit its taps.
+        let tile_width = dw.min(max_columns);
+        let mut mid = Vec::new();
+        for tile_start in (0..dw).step_by(tile_width) {
+            let tile_end = (tile_start + tile_width).min(dw);
+            let tile_stride = (tile_end - tile_start) * 4;
+            let max_source_rows = MAX_BATCH_FLOATS / tile_stride;
+            let mut batch_start = 0;
+
+            while batch_start < dh {
+                let source_start = v_taps.starts[batch_start];
+                let source_limit = source_start.saturating_add(max_source_rows);
+                let mut source_end = v_taps.source_end(batch_start, sh);
+                let mut batch_end = batch_start + 1;
+                while batch_end < dh {
+                    let next_end = v_taps.source_end(batch_end, sh);
+                    if next_end > source_limit {
+                        break;
+                    }
+                    source_end = next_end;
+                    batch_end += 1;
                 }
+
+                let needed = (source_end - source_start) * tile_stride;
+                mid.reserve_exact(needed.saturating_sub(mid.len()));
+                mid.resize(needed, 0.0);
+                parallel.for_each_chunk_mut(&mut mid, tile_stride, &|start, chunk| {
+                    let row = source_row(source_start + start / tile_stride);
+                    for (x, pixel) in chunk.chunks_exact_mut(4).enumerate() {
+                        pixel.copy_from_slice(&horizontal_pixel(
+                            row,
+                            sw,
+                            h_taps.row(tile_start + x),
+                        ));
+                    }
+                });
+
+                let batch = &mut out[batch_start * row_len..batch_end * row_len];
+                parallel.for_each_chunk_mut(batch, row_len, &|start, row| {
+                    let y = batch_start + start / row_len;
+                    vertical_row(
+                        &mut row[tile_start * 4..tile_end * 4],
+                        sh,
+                        v_taps.row(y),
+                        |y, x| {
+                            let o = (y - source_start) * tile_stride + x * 4;
+                            mid[o..o + 4].try_into().unwrap()
+                        },
+                    );
+                });
+                batch_start = batch_end;
             }
         }
-        let source_rows = max_source.saturating_sub(min_source).max(1);
-        let mut mid = vec![0f32; source_rows * row_len];
-
-        parallel.for_each_chunk_mut(&mut mid, row_len, &|start, chunk| {
-            let y = min_source + start / row_len;
-            if y >= max_source {
-                return;
-            }
-            let src_row = &src[y * sw * 4..(y + 1) * sw * 4];
-            for ox in 0..dw {
-                let first = h_taps.starts[ox];
-                let wbase = ox * h_taps.taps;
-                let mut acc = [0f32; 4];
-                for k in 0..h_taps.taps {
-                    let w = h_taps.weights[wbase + k];
-                    if w == 0.0 {
-                        continue;
-                    }
-                    let i = (first + k).min(sw - 1);
-                    let p = &src_row[i * 4..i * 4 + 4];
-                    acc[0] += p[0] as f32 * w;
-                    acc[1] += p[1] as f32 * w;
-                    acc[2] += p[2] as f32 * w;
-                    acc[3] += p[3] as f32 * w;
-                }
-                let o = ox * 4;
-                chunk[o] = acc[0];
-                chunk[o + 1] = acc[1];
-                chunk[o + 2] = acc[2];
-                chunk[o + 3] = acc[3];
-            }
-        });
-
-        let mid_start = min_source;
-        let mid_ref = &mid;
-        let batch_out = &mut out[batch_start * out_chunk..batch_end * out_chunk];
-        parallel.for_each_chunk_mut(batch_out, out_chunk, &|start, chunk| {
-            let oy = batch_start + start / out_chunk;
-            let first = v_taps.starts[oy];
-            let wbase = oy * v_taps.taps;
-            for ox in 0..dw {
-                let mut acc = [0f32; 4];
-                for k in 0..v_taps.taps {
-                    let w = v_taps.weights[wbase + k];
-                    if w == 0.0 {
-                        continue;
-                    }
-                    let iy = (first + k).min(sh - 1);
-                    let o = ((iy - mid_start) * dw + ox) * 4;
-                    acc[0] += mid_ref[o] * w;
-                    acc[1] += mid_ref[o + 1] * w;
-                    acc[2] += mid_ref[o + 2] * w;
-                    acc[3] += mid_ref[o + 3] * w;
-                }
-                let o = ox * 4;
-                chunk[o] = quantize_u8(acc[0] / 255.0);
-                chunk[o + 1] = quantize_u8(acc[1] / 255.0);
-                chunk[o + 2] = quantize_u8(acc[2] / 255.0);
-                chunk[o + 3] = quantize_u8(acc[3] / 255.0);
-            }
-        });
     }
 
     ctx.progress.report(Progress::new(
@@ -375,6 +414,39 @@ mod tests {
                     "{sw}x{sh}->{tw}x{th} {filter:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn downscaling_bounds_horizontal_scratch_and_preserves_pixels() {
+        struct CheckScratch;
+        impl Parallel for CheckScratch {
+            fn parallelism(&self) -> usize {
+                1
+            }
+
+            fn for_each_chunk_mut<T: Send>(
+                &self,
+                buf: &mut [T],
+                chunk_len: usize,
+                f: &(dyn Fn(usize, &mut [T]) + Sync),
+            ) {
+                assert!(std::mem::size_of::<T>() != 4 || buf.len() <= MAX_BATCH_FLOATS);
+                SerialParallel.for_each_chunk_mut(buf, chunk_len, f);
+            }
+
+            fn for_each_unit(&self, n: usize, f: &(dyn Fn(usize) + Sync)) {
+                SerialParallel.for_each_unit(n, f);
+            }
+        }
+
+        let tall = gradient(1, (MAX_BATCH_FLOATS / 4 + 1) as u32);
+        let wide = gradient(64, 500);
+        for (img, tw, th) in [(&wide, 1000, 240), (&wide, 1000, 2), (&tall, 2, 1)] {
+            let filter = Filter::Lanczos3;
+            let expected = legacy_resize_reference(img, tw, th, filter);
+            let actual = resize(img, tw, th, filter, &CheckScratch, &ctx()).unwrap();
+            assert_eq!(actual, expected, "{tw}x{th}");
         }
     }
 

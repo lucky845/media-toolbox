@@ -19,11 +19,21 @@ import { installPdfJsMapCompat } from './pdfMapCompat';
 
 // pdf.js 只在编译期提供类型；运行时通过 BASE_URL 拼出的同源 URL 动态 import，
 // 不进 Vite 模块图（路径必须是 /pdfjs/pdf.min.mjs，见 scripts/build/copy-pdfjs.mjs）。
+interface PdfViewport {
+  width: number;
+  height: number;
+}
+
+interface EncodedImage {
+  blob: Blob;
+  format: PdfRenderParams['format'];
+}
+
 interface PdfPageLike {
-  getViewport(opts: { scale: number }): { width: number; height: number };
+  getViewport(opts: { scale: number }): PdfViewport;
   render(opts: {
     canvasContext: OffscreenCanvasRenderingContext2D;
-    viewport: { width: number; height: number };
+    viewport: PdfViewport;
     background: string;
   }): { promise: Promise<void>; cancel(): void };
   cleanup(): void;
@@ -32,31 +42,46 @@ interface PdfPageLike {
 interface PdfDocLike {
   numPages: number;
   getPage(n: number): Promise<PdfPageLike>;
-  loadingTask: { destroy(): Promise<void> };
+}
+
+interface PdfLoadingTask {
+  promise: Promise<PdfDocLike>;
+  destroy(): Promise<void>;
 }
 
 interface PdfJsLike {
   GlobalWorkerOptions: {
     workerSrc: string;
-    standardFontDataUrl: string;
   };
-  getDocument(src: { data: Uint8Array; useSystemFonts: boolean }): { promise: Promise<PdfDocLike> };
+  getDocument(src: {
+    data: Uint8Array;
+    useSystemFonts: boolean;
+    BinaryDataFactory: typeof PdfBinaryDataFactory;
+  }): PdfLoadingTask;
 }
 
-export interface PreviewPage {
-  page: number;
-  bitmap: ImageBitmap;
-  width: number;
-  height: number;
-}
-
-const MAX_PREVIEW_BITMAPS = 8;
-const CANVAS_POOL_MAX = 4;
+const MAX_PREVIEW_PIXELS = 2_000_000;
 const MAX_PAGE_PIXELS = 20_000_000; // 与 Web 图片阈值一致
 const MAX_LONG_IMAGE_PIXELS = 40_000_000;
+const MAX_LONG_IMAGE_SIDE = 16_384;
+const LONG_IMAGE_GAP = 8;
 
 function cancelled(): ToolError {
   return { code: 'CANCELLED', message: '已取消', retryable: false, desktopHint: false };
+}
+
+async function waitForPdfStep<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
+  let onAbort: () => void;
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(cancelled());
+    if (signal.aborted) onAbort();
+    else signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([work, interrupted]);
+  } finally {
+    signal.removeEventListener('abort', onAbort!);
+  }
 }
 
 function toToolError(e: unknown, signal?: AbortSignal): ToolError {
@@ -88,229 +113,246 @@ function baseUrl(): string {
   return base.endsWith('/') ? base : `${base}/`;
 }
 
+class PdfBinaryDataFactory {
+  async fetch({ kind, filename }: { kind: string; filename: string }): Promise<Uint8Array> {
+    if (kind !== 'standardFontDataUrl' || !/^Foxit[A-Za-z]+\.pfb$/.test(filename)) {
+      throw new Error(`PDF resource unavailable: ${kind}/${filename}`);
+    }
+    const response = await fetch(`${baseUrl()}pdfjs/standard_fonts/${filename}`);
+    if (!response.ok) throw new Error(`PDF font unavailable: ${filename} (${response.status})`);
+    return new Uint8Array(await response.arrayBuffer());
+  }
+}
+
 /** FNV-1a，仅用于结果元信息里给个稳定摘要，不用于安全用途 */
-function shortHash(bytes: Uint8Array): string {
+async function shortHash(blob: Blob | undefined): Promise<string> {
   let h = 0x811c9dc5;
-  for (let i = 0; i < bytes.length; i++) {
-    h ^= bytes[i]!;
-    h = Math.imul(h, 0x01000193);
+  if (blob) {
+    const chunks = blob.stream().getReader();
+    try {
+      while (true) {
+        const { value, done } = await chunks.read();
+        if (done) break;
+        for (const byte of value) {
+          h ^= byte;
+          h = Math.imul(h, 0x01000193);
+        }
+      }
+    } finally {
+      chunks.releaseLock();
+    }
   }
   return (h >>> 0).toString(16).padStart(8, '0');
 }
 
-/** 按像素上限压缩缩放系数，避免高 DPI 大页把 wasm/浏览器内存打爆 */
-function safeScale(w: number, h: number, wanted: number, cap: number): number {
-  if (!(w > 0) || !(h > 0)) return wanted;
-  const max = Math.sqrt(cap / (w * h));
-  return Math.max(0.05, Math.min(wanted, max));
+function pageScale(page: PdfPageLike, dpi: number, maxWidth = Infinity, maxPixels = MAX_PAGE_PIXELS): number {
+  const { width, height } = page.getViewport({ scale: 1 });
+  const wanted = dpi / 72;
+  if (!(width > 0) || !(height > 0)) return wanted;
+  return Math.min(wanted, maxWidth / width, Math.sqrt(maxPixels / (width * height)));
+}
+
+async function encodeCanvas(canvas: OffscreenCanvas, format: PdfRenderParams['format'], quality: number): Promise<EncodedImage> {
+  const type = `image/${format}`;
+  const blob = await canvas.convertToBlob({ type, quality }).catch((error) => {
+    if (format === 'png') throw error;
+    return canvas.convertToBlob({ type: 'image/png' });
+  });
+  const actualFormat = blob.type === 'image/png' ? 'png' : format;
+  if (blob.type !== `image/${actualFormat}`) {
+    throw {
+      code: 'ENCODE_FAILED',
+      message: '浏览器返回了无法识别的图片格式',
+      detail: blob.type,
+      retryable: false,
+      desktopHint: false,
+    } satisfies ToolError;
+  }
+  return { blob, format: actualFormat };
+}
+
+function extension(format: PdfRenderParams['format']): string {
+  return format === 'jpeg' ? 'jpg' : format;
 }
 
 function sleep0(): Promise<void> {
   return new Promise((r) => setTimeout(r, 0));
 }
 
+let libPromise: Promise<PdfJsLike> | null = null;
+
+function loadLib(): Promise<PdfJsLike> {
+  if (libPromise) return libPromise;
+  installPdfJsMapCompat();
+  const url = `${baseUrl()}pdfjs/pdf.min.mjs`;
+  libPromise = import(/* @vite-ignore */ url)
+    .then((mod) => {
+      const lib = mod as unknown as PdfJsLike;
+      const workerSource = [
+        'const proto = globalThis.Map.prototype;',
+        "if (typeof proto.getOrInsertComputed !== 'function') Object.defineProperty(proto, 'getOrInsertComputed', { configurable: true, writable: true, value(key, callback) { if (this.has(key)) return this.get(key); const value = callback(key); this.set(key, value); return value; } });",
+        `await import(${JSON.stringify(new URL(`${baseUrl()}pdfjs/pdf.worker.min.mjs`, globalThis.location.href).href)});`,
+      ].join('\n');
+      // All document sessions share this URL. Each loading task owns its worker.
+      lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(new Blob([workerSource], { type: 'text/javascript' }));
+      return lib;
+    })
+    .catch((e) => {
+      libPromise = null;
+      throw e;
+    });
+  return libPromise;
+}
+
 export class PdfRenderBackend {
-  private libPromise: Promise<PdfJsLike> | null = null;
-  private doc: PdfDocLike | null = null;
-  private docKey = '';
-  private cache = new Map<string, ImageBitmap>();
-  private pool: OffscreenCanvas[] = [];
+  private documentPromise: Promise<PdfDocLike> | null = null;
+  private loadingTask: PdfLoadingTask | null = null;
+  private disposed = false;
 
-  private loadLib(): Promise<PdfJsLike> {
-    if (this.libPromise) return this.libPromise;
-    installPdfJsMapCompat();
-    const url = `${baseUrl()}pdfjs/pdf.min.mjs`;
-    this.libPromise = import(/* @vite-ignore */ url)
-      .then((mod) => {
-        const lib = mod as unknown as PdfJsLike;
-        const workerSource = [
-          'const proto = globalThis.Map.prototype;',
-          "if (typeof proto.getOrInsertComputed !== 'function') Object.defineProperty(proto, 'getOrInsertComputed', { configurable: true, writable: true, value(key, callback) { if (this.has(key)) return this.get(key); const value = callback(); this.set(key, value); return value; } });",
-          "if (typeof proto.getOrInsert !== 'function') Object.defineProperty(proto, 'getOrInsert', { configurable: true, writable: true, value(key, value) { if (this.has(key)) return this.get(key); this.set(key, value); return value; } });",
-          'const weakProto = globalThis.WeakMap.prototype;',
-          "if (typeof weakProto.getOrInsertComputed !== 'function') Object.defineProperty(weakProto, 'getOrInsertComputed', { configurable: true, writable: true, value(key, callback) { if (this.has(key)) return this.get(key); const value = callback(); this.set(key, value); return value; } });",
-          "if (typeof weakProto.getOrInsert !== 'function') Object.defineProperty(weakProto, 'getOrInsert', { configurable: true, writable: true, value(key, value) { if (this.has(key)) return this.get(key); this.set(key, value); return value; } });",
-          `await import(${JSON.stringify(new URL(`${baseUrl()}pdfjs/pdf.worker.min.mjs`, globalThis.location.href).href)});`,
-        ].join('\n');
-        lib.GlobalWorkerOptions.workerSrc = URL.createObjectURL(
-          new Blob([workerSource], { type: 'text/javascript' }),
-        );
-        lib.GlobalWorkerOptions.standardFontDataUrl = `${baseUrl()}pdfjs/standard_fonts/`;
-        return lib;
-      })
-      .catch((e) => {
-        this.libPromise = null;
-        throw toToolError(e);
-      });
-    return this.libPromise;
+  constructor(private readonly file: File) {}
+
+  private open(): Promise<PdfDocLike> {
+    if (this.disposed) return Promise.reject(cancelled());
+    this.documentPromise ??= this.loadDocument();
+    return this.documentPromise;
   }
 
-  private fileKey(file: File): string {
-    return `${file.name}|${file.size}|${file.lastModified}`;
-  }
-
-  private async open(file: File): Promise<PdfDocLike> {
-    const key = this.fileKey(file);
-    if (this.doc && this.docKey === key) return this.doc;
-    this.closeDoc();
-    const lib = await this.loadLib();
-    const data = new Uint8Array(await file.arrayBuffer());
-    let task;
+  private async loadDocument(): Promise<PdfDocLike> {
     try {
-      task = lib.getDocument({ data, useSystemFonts: true });
-      this.doc = await task.promise;
-      this.docKey = key;
-      return this.doc;
+      const lib = await loadLib();
+      if (this.disposed) throw cancelled();
+      const data = new Uint8Array(await this.file.arrayBuffer());
+      if (this.disposed) throw cancelled();
+      this.loadingTask = lib.getDocument({ data, useSystemFonts: true, BinaryDataFactory: PdfBinaryDataFactory });
+      return await this.loadingTask.promise;
     } catch (e) {
-      throw toToolError(e);
+      this.destroyLoadingTask();
+      throw this.disposed ? cancelled() : toToolError(e);
     }
   }
 
-  private closeDoc(): void {
-    this.clearCache();
-    const old = this.doc;
-    this.doc = null;
-    this.docKey = '';
-    if (old) void old.loadingTask.destroy().catch(() => {});
+  private destroyLoadingTask(): void {
+    const task = this.loadingTask;
+    this.loadingTask = null;
+    if (task) void task.destroy().catch(() => {});
   }
 
-  /** 清空预览位图缓存（切换 DPI 或文件时需要） */
-  clearCache(): void {
-    for (const bmp of this.cache.values()) bmp.close();
-    this.cache.clear();
-  }
-
-  private takeCanvas(w: number, h: number): OffscreenCanvas {
-    const canvas = this.pool.pop() ?? new OffscreenCanvas(1, 1);
-    if (canvas.width !== w || canvas.height !== h) {
-      canvas.width = w;
-      canvas.height = h;
-    }
-    return canvas;
-  }
-
-  private putCanvas(canvas: OffscreenCanvas): void {
-    if (this.pool.length < CANVAS_POOL_MAX) {
-      this.pool.push(canvas);
-    } else {
-      // 主动释放底层像素缓冲
-      canvas.width = 0;
-      canvas.height = 0;
-    }
-  }
-
-  private cachePut(key: string, bmp: ImageBitmap): void {
-    this.cache.delete(key);
-    this.cache.set(key, bmp);
-    while (this.cache.size > MAX_PREVIEW_BITMAPS) {
-      const oldest = this.cache.keys().next().value as string | undefined;
-      if (!oldest) break;
-      this.cache.get(oldest)?.close();
-      this.cache.delete(oldest);
-    }
-  }
-
-  private async renderOne(
-    doc: PdfDocLike,
-    pageNumber: number,
-    dpi: number,
-    signal?: AbortSignal,
-  ): Promise<{ bitmap: ImageBitmap; width: number; height: number }> {
-    if (signal?.aborted) throw cancelled();
-    const page = await doc.getPage(pageNumber);
+  private async renderCanvas(page: PdfPageLike, viewport: PdfViewport, signal: AbortSignal): Promise<OffscreenCanvas> {
+    if (signal.aborted) throw cancelled();
+    // pdf.js tracks active canvases across render cancellation. Allocate one per render.
+    const canvas = new OffscreenCanvas(Math.max(1, Math.round(viewport.width)), Math.max(1, Math.round(viewport.height)));
     try {
-      const base = page.getViewport({ scale: 1 });
-      const scale = safeScale(base.width, base.height, dpi / 72, MAX_PAGE_PIXELS);
-      const viewport = page.getViewport({ scale });
-      const w = Math.max(1, Math.round(viewport.width));
-      const h = Math.max(1, Math.round(viewport.height));
-      // 每次 pdf.js render 必须用全新 canvas：pdf.js 用静态 WeakSet 跟踪「正在渲染的 canvas」，
-      // 被 cancel 的 render 会在下一帧才从 WeakSet 移除；此时把 canvas 放回池里会被下一次
-      // render 取到，触发 "Cannot use the same canvas during multiple render() operations"。
-      // 专用 canvas 在 transferToImageBitmap() 后即可 GC，不进池。
-      const canvas = new OffscreenCanvas(w, h);
-      let bitmap: ImageBitmap | null = null;
+      const ctx = canvas.getContext('2d', { alpha: false });
+      if (!ctx) throw new Error('无法获取 OffscreenCanvas 2D 上下文');
+      const task = page.render({ canvasContext: ctx, viewport, background: '#ffffff' });
+      const onAbort = () => task.cancel();
+      signal.addEventListener('abort', onAbort, { once: true });
       try {
-        const ctx = canvas.getContext('2d', { alpha: false }) as OffscreenCanvasRenderingContext2D | null;
-        if (!ctx) throw new Error('无法获取 OffscreenCanvas 2D 上下文');
-        const task = page.render({ canvasContext: ctx, viewport, background: '#ffffff' });
-        const onAbort = () => task.cancel();
-        signal?.addEventListener('abort', onAbort, { once: true });
-        try {
-          await task.promise;
-        } finally {
-          signal?.removeEventListener('abort', onAbort);
-        }
-        if (signal?.aborted) throw cancelled();
-        bitmap = typeof canvas.transferToImageBitmap === 'function'
-          ? canvas.transferToImageBitmap()
-          : await createImageBitmap(canvas);
-        return { bitmap, width: bitmap.width, height: bitmap.height };
-      } catch (e) {
-        throw toToolError(e, signal);
+        await task.promise;
       } finally {
-        // canvas 不回池（见上方注释）
+        signal.removeEventListener('abort', onAbort);
       }
+      if (signal.aborted) throw cancelled();
+      return canvas;
+    } catch (e) {
+      canvas.width = 0;
+      throw toToolError(e, signal);
     } finally {
       page.cleanup();
     }
   }
 
-  /** 供虚拟化预览按需取单页（带 LRU 缓存） */
-  async renderPreviewPage(file: File, pageNumber: number, dpi: number, signal?: AbortSignal): Promise<PreviewPage> {
-    const key = `${this.fileKey(file)}|${pageNumber}|${dpi}`;
-    const hit = this.cache.get(key);
-    if (hit) return { page: pageNumber, bitmap: hit, width: hit.width, height: hit.height };
-    const doc = await this.open(file);
-    const rendered = await this.renderOne(doc, pageNumber, dpi, signal);
-    this.cachePut(key, rendered.bitmap);
-    return { page: pageNumber, ...rendered };
+  /** 调用方消费画布后释放像素缓冲。 */
+  async renderPreviewPage(pageNumber: number, dpi: number, maxWidth: number, signal: AbortSignal): Promise<OffscreenCanvas> {
+    if (signal.aborted) throw cancelled();
+    try {
+      const doc = await waitForPdfStep(this.open(), signal);
+      if (signal.aborted) throw cancelled();
+      const page = await waitForPdfStep(doc.getPage(pageNumber), signal);
+      const scale = pageScale(page, dpi, maxWidth, MAX_PREVIEW_PIXELS);
+      return this.renderCanvas(page, page.getViewport({ scale }), signal);
+    } catch (e) {
+      throw toToolError(e, signal);
+    }
   }
 
   private resolvePages(doc: PdfDocLike, ranges: PageRange[]): number[] {
-    const all = Array.from({ length: doc.numPages }, (_, i) => i + 1);
-    if (!ranges.length) return all;
-    const wanted = new Set<number>();
-    for (const r of ranges) {
-      const from = Math.max(1, Math.min(doc.numPages, r.from));
-      const to = Math.max(from, Math.min(doc.numPages, r.toInclusive));
-      for (let p = from; p <= to; p++) wanted.add(p);
+    if (!ranges.length) return Array.from({ length: doc.numPages }, (_, index) => index + 1);
+    const selected = new Set<number>();
+    for (const range of ranges) {
+      const from = Math.max(1, range.from);
+      const to = Math.min(doc.numPages, range.toInclusive);
+      for (let page = from; page <= to; page++) selected.add(page);
     }
-    return all.filter((p) => wanted.has(p));
+    return [...selected].sort((a, b) => a - b);
   }
 
-  private async bitmapToBytes(bmp: ImageBitmap, format: PdfRenderParams['format'], quality: number): Promise<Uint8Array> {
-    const canvas = this.takeCanvas(bmp.width, bmp.height);
+  private async renderLongImage(
+    doc: PdfDocLike,
+    pages: number[],
+    params: PdfRenderParams,
+    opts: RunOptions,
+  ): Promise<EncodedImage & { width: number; height: number }> {
+    const { signal } = opts;
+    const layout: Array<{ page: PdfPageLike; scale: number; width: number; height: number; top: number }> = [];
+    let totalWidth = 0;
+    let totalHeight = 0;
+    for (const number of pages) {
+      if (signal.aborted) throw cancelled();
+      const page = await waitForPdfStep(doc.getPage(number), signal);
+      const scale = pageScale(page, params.dpi);
+      const viewport = page.getViewport({ scale });
+      const width = Math.max(1, Math.round(viewport.width));
+      const height = Math.max(1, Math.round(viewport.height));
+      if (layout.length) totalHeight += LONG_IMAGE_GAP;
+      layout.push({ page, scale, width, height, top: totalHeight });
+      totalWidth = Math.max(totalWidth, width);
+      totalHeight += height;
+    }
+    const scale = Math.min(1, Math.sqrt(MAX_LONG_IMAGE_PIXELS / (totalWidth * totalHeight)),
+      MAX_LONG_IMAGE_SIDE / totalWidth, MAX_LONG_IMAGE_SIDE / totalHeight);
+    const width = Math.max(1, Math.floor(totalWidth * scale));
+    const height = Math.max(1, Math.floor(totalHeight * scale));
+    if (signal.aborted) throw cancelled();
+    const composite = new OffscreenCanvas(width, height);
     try {
-      const ctx = canvas.getContext('2d') as OffscreenCanvasRenderingContext2D | null;
-      if (!ctx) throw new Error('无法获取 OffscreenCanvas 2D 上下文');
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      ctx.drawImage(bmp, 0, 0);
-      const mime = format === 'png' ? 'image/png' : format === 'jpeg' ? 'image/jpeg' : 'image/webp';
-      let blob: Blob;
-      try {
-        blob = await canvas.convertToBlob({ type: mime, quality });
-      } catch {
-        // Safari 对 webp 编码支持不完整 → 明确降级为 png，不让整个任务失败
-        blob = await canvas.convertToBlob({ type: 'image/png' });
+      const ctx = composite.getContext('2d', { alpha: false });
+      if (!ctx) throw new Error('无法创建长图画布');
+      ctx.fillStyle = params.background || '#ffffff';
+      ctx.fillRect(0, 0, width, height);
+      for (const [i, entry] of layout.entries()) {
+        opts.onProgress({ done: i, total: pages.length, phase: 'decoding', unit: 'pages' });
+        // Scale cumulative coordinates so per-page rounding cannot clip the last page.
+        const top = Math.floor(entry.top * scale);
+        const bottom = Math.floor((entry.top + entry.height) * scale);
+        const pageWidth = Math.max(1, Math.floor(entry.width * scale));
+        const viewport = entry.page.getViewport({ scale: entry.scale * scale });
+        const canvas = await this.renderCanvas(entry.page, viewport, signal);
+        try {
+          ctx.drawImage(canvas, 0, top, pageWidth, bottom - top);
+        } finally {
+          canvas.width = 0;
+        }
+        if (i % 2 === 1) await sleep0();
       }
-      return new Uint8Array((await blob.arrayBuffer()) as ArrayBuffer);
+      if (signal.aborted) throw cancelled();
+      const image = await encodeCanvas(composite, params.format, params.quality);
+      return { ...image, width, height };
     } finally {
-      this.putCanvas(canvas);
+      composite.width = 0;
     }
   }
 
   /** 渲染并导出。多页时 outputs 里逐页返回；longImage 时合成一张长图。 */
   async render(
-    file: File,
     params: PdfRenderParams,
     opts: RunOptions,
-    signal?: AbortSignal,
     /** 页数上限来自 capabilities().pdf.maxPages（-1 表示不限）；不再在渲染层硬编码。 */
     maxPages = 100,
   ): Promise<TaskResult> {
-    if (signal?.aborted) throw cancelled();
-    const doc = await this.open(file);
+    const { signal } = opts;
+    if (signal.aborted) throw cancelled();
+    const doc = await waitForPdfStep(this.open(), signal);
     const pages = this.resolvePages(doc, params.pages);
     if (!pages.length) throw { code: 'INVALID_PARAMS', message: '页码范围内没有页面', retryable: false, desktopHint: false } satisfies ToolError;
     if (maxPages > 0 && pages.length > maxPages) {
@@ -322,93 +364,61 @@ export class PdfRenderBackend {
       } satisfies ToolError;
     }
 
-    let bytes: Uint8Array = new Uint8Array(0);
+    let outputBlob: Blob | undefined;
     let outName = '';
+    let outFormat = params.format;
     let outWidth = 0;
     let outHeight = 0;
-    const outputs: Array<{ name: string; bytes: Uint8Array }> = [];
+    const outputs: Array<{ name: string; bytes: Blob }> = [];
 
     if (params.longImage && pages.length > 1) {
-      // 先把每页渲染成位图并记下尺寸（受 LRU 限制，边渲染边合成）
-      const rendered: Array<{ p: number; bmp: ImageBitmap; w: number; h: number }> = [];
-      try {
-        for (let i = 0; i < pages.length; i++) {
-          if (signal?.aborted) throw cancelled();
-          opts.onProgress?.({ done: i, total: pages.length, phase: 'decoding', unit: 'pages' });
-          const r = await this.renderOne(doc, pages[i]!, params.dpi, signal);
-          rendered.push({ p: pages[i]!, bmp: r.bitmap, w: r.width, h: r.height });
-          if (i % 2 === 1) await sleep0();
-        }
-        const gap = 8;
-        const totalH = rendered.reduce((s, r) => s + r.h, 0) + gap * (rendered.length - 1);
-        const totalW = Math.max(...rendered.map((r) => r.w));
-        const scale = Math.sqrt(MAX_LONG_IMAGE_PIXELS / Math.max(1, totalW * totalH));
-        const cw = Math.max(1, Math.round(totalW * Math.min(1, scale)));
-        const ch = Math.max(1, Math.round(totalH * Math.min(1, scale)));
-        const composite = new OffscreenCanvas(cw, ch);
-        const ctx = composite.getContext('2d', { alpha: false }) as OffscreenCanvasRenderingContext2D | null;
-        if (!ctx) throw new Error('无法创建长图画布');
-        ctx.fillStyle = params.background || '#ffffff';
-        ctx.fillRect(0, 0, cw, ch);
-        let y = 0;
-        for (const r of rendered) {
-          const ph = Math.round(r.h * Math.min(1, scale));
-          const pw = Math.round(r.w * Math.min(1, scale));
-          ctx.drawImage(r.bmp, 0, y, pw, ph);
-          y += ph + Math.max(1, Math.round(gap * Math.min(1, scale)));
-          await sleep0();
-        }
-        const mime = params.format === 'png' ? 'image/png' : params.format === 'jpeg' ? 'image/jpeg' : 'image/webp';
-        try {
-          const longBuf = await composite.convertToBlob({ type: mime, quality: params.quality }).then((b) => b.arrayBuffer());
-          bytes = new Uint8Array(longBuf as ArrayBuffer);
-        } catch {
-          const longBuf2 = await composite.convertToBlob({ type: 'image/png' }).then((b) => b.arrayBuffer());
-          bytes = new Uint8Array(longBuf2 as ArrayBuffer);
-        }
-        outWidth = cw;
-        outHeight = ch;
-        outName = `pages-${pages[0]}-${pages[pages.length - 1]}-long.${params.format === 'jpeg' ? 'jpg' : params.format}`;
-      } finally {
-        for (const r of rendered) r.bmp.close();
-      }
+      const result = await this.renderLongImage(doc, pages, params, opts);
+      outputBlob = result.blob;
+      outFormat = result.format;
+      outWidth = result.width;
+      outHeight = result.height;
+      outName = `pages-${pages[0]}-${pages[pages.length - 1]}-long.${extension(result.format)}`;
     } else {
       for (let i = 0; i < pages.length; i++) {
-        if (signal?.aborted) throw cancelled();
+        if (signal.aborted) throw cancelled();
         opts.onProgress?.({ done: i, total: pages.length, phase: 'decoding', unit: 'pages' });
-        const r = await this.renderOne(doc, pages[i]!, params.dpi, signal);
+        const page = await waitForPdfStep(doc.getPage(pages[i]!), signal);
+        const canvas = await this.renderCanvas(page, page.getViewport({ scale: pageScale(page, params.dpi) }), signal);
         try {
-          const b = await this.bitmapToBytes(r.bitmap, params.format, params.quality);
-          const ext = params.format === 'jpeg' ? 'jpg' : params.format;
+          const image = await encodeCanvas(canvas, params.format, params.quality);
           outputs.push({
-            name: `page-${String(pages[i]!).padStart(3, '0')}.${ext}`,
-            bytes: b,
+            name: `page-${String(pages[i]!).padStart(3, '0')}.${extension(image.format)}`,
+            bytes: image.blob,
           });
           if (i === 0) {
-            outWidth = r.width;
-            outHeight = r.height;
-            bytes = b;
+            outFormat = image.format;
+            outWidth = canvas.width;
+            outHeight = canvas.height;
+            outputBlob = image.blob;
             outName = outputs[0]!.name;
           }
         } finally {
-          r.bitmap.close();
+          canvas.width = 0;
         }
         if (i % 2 === 1) await sleep0();
       }
     }
 
+    if (signal.aborted) throw cancelled();
+    const outputHash = await waitForPdfStep(shortHash(outputBlob), signal);
     opts.onProgress?.({ done: pages.length, total: pages.length, phase: 'finalizing', unit: 'pages' });
     return {
-      bytes,
+      bytes: new Uint8Array(0),
+      outputBlob: outputs.length > 1 ? undefined : outputBlob,
       outputs: outputs.length > 1 ? outputs : undefined,
       outputName: outName,
       meta: {
-        outFormat: params.format === 'jpeg' ? 'jpeg' : params.format,
+        outFormat,
         outWidth,
         outHeight,
-        inputBytes: file.size,
-        outputBytes: outputs.length ? outputs.reduce((s, o) => s + o.bytes.length, 0) : bytes.length,
-        outputHash: shortHash(bytes),
+        inputBytes: this.file.size,
+        outputBytes: outputs.length ? outputs.reduce((s, o) => s + o.bytes.size, 0) : outputBlob?.size ?? 0,
+        outputHash,
         savingsRatio: 0,
         savingsText: 'PDF 渲染为图片',
       },
@@ -416,18 +426,8 @@ export class PdfRenderBackend {
   }
 
   dispose(): void {
-    this.clearCache();
-    this.closeDoc();
-    for (const c of this.pool) {
-      c.width = 0;
-      c.height = 0;
-    }
-    this.pool = [];
+    this.disposed = true;
+    this.documentPromise = null;
+    this.destroyLoadingTask();
   }
-}
-
-let singleton: PdfRenderBackend | null = null;
-export function getPdfRenderBackend(): PdfRenderBackend {
-  if (!singleton) singleton = new PdfRenderBackend();
-  return singleton;
 }

@@ -14,6 +14,8 @@ use operations::run_pdf;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
+const MAX_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all_fields = "camelCase")]
 pub enum PdfRequest {
@@ -113,12 +115,34 @@ pub async fn pdf_probe(input_path: String) -> Result<PdfMeta, ToolError> {
 /// Bound the in-memory payload sent to the WebView for PDF.js preview.
 #[tauri::command]
 pub async fn pdf_read_preview(input_path: String) -> Result<tauri::ipc::Response, ToolError> {
-    const MAX_PREVIEW_BYTES: u64 = 64 * 1024 * 1024;
     tokio::task::spawn_blocking(move || {
         read_limited(input_path, MAX_PREVIEW_BYTES).map(tauri::ipc::Response::new)
     })
     .await
     .map_err(|e| ToolError::internal(format!("PDF preview task failed: {e}")))?
+}
+
+fn probe_with_preview(mut input: Vec<u8>) -> Result<Vec<u8>, ToolError> {
+    let meta = pdf::probe_pdf(&input)?;
+    if meta.encrypted || meta.bytes > MAX_PREVIEW_BYTES {
+        input = Vec::new();
+    }
+    let metadata = serde_json::to_vec(&meta).map_err(|error| {
+        ToolError::internal(format!("PDF metadata serialization failed: {error}"))
+    })?;
+    input.extend_from_slice(&metadata);
+    input.extend_from_slice(&(metadata.len() as u32).to_le_bytes());
+    Ok(input)
+}
+
+#[tauri::command]
+pub async fn pdf_probe_preview(input_path: String) -> Result<tauri::ipc::Response, ToolError> {
+    tokio::task::spawn_blocking(move || {
+        let input = read_limited(input_path, desktop_limits().max_bytes)?;
+        probe_with_preview(input).map(tauri::ipc::Response::new)
+    })
+    .await
+    .map_err(|error| ToolError::internal(format!("PDF probe and preview task failed: {error}")))?
 }
 
 #[tauri::command]

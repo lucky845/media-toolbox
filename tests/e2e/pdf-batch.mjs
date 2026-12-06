@@ -26,7 +26,7 @@ try {
     })));
     await page.getByRole('button', { name: '批量导出 3 份 PDF', exact: true }).click();
     try {
-      await page.getByText(/已导出 6 \/ 6 张图片/).waitFor({ timeout: 15000 });
+      await page.getByText(/已发起下载 6 \/ 6 张图片/).waitFor({ timeout: 15000 });
     } catch (error) {
       console.log(await page.locator('body').innerText(), errors, names);
       throw error;
@@ -37,8 +37,13 @@ try {
     assert.ok(names.some((name) => name.startsWith('one-1-')));
     assert.ok(names.some((name) => name.startsWith('two-2-')));
     assert.ok((await page.locator('body').innerText()).includes('broken.pdf：'));
+    await page.getByRole('link', { name: '任务中心' }).click();
+    await page.getByRole('heading', { name: '已完成 · 3 项' }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /^保存/ }).count(), 0);
+    await page.getByRole('button', { name: '清除已完成' }).click();
+    await page.getByRole('heading', { name: '队列中暂无任务' }).waitFor();
     assert.deepEqual(errors, []);
-    console.log(`PDF batch concurrency ${concurrency}: 6 unique PNG downloads; corrupt file isolated.`);
+    console.log(`PDF batch concurrency ${concurrency}: 6 unique PNG downloads, corrupt file isolated, queue cleared.`);
     await page.close();
   }
 } finally {

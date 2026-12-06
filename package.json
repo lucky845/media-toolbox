@@ -1,7 +1,7 @@
 {
   "name": "media-toolbox",
   "private": true,
-  "version": "0.2.9",
+  "version": "0.2.10",
   "type": "module",
   "description": "本地多媒体与文档处理工具箱：一套核心，Web(wasm) 与 Tauri(native) 两个壳",
   "license": "MIT",
@@ -15,6 +15,9 @@
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "test:e2e": "node tests/e2e/run.mjs",
+    "test:desktop": "node tests/desktop/run.mjs",
+    "bench:core": "node scripts/verify/benchmark.mjs",
+    "bench:web": "node scripts/verify/benchmark-web.mjs",
     "test:watch": "vitest",
     "wasm": "node scripts/build/build-wasm.mjs --all && node scripts/build/copy-wasm.mjs",
     "wasm:opt": "node scripts/build/build-wasm.mjs --opt",
@@ -24,6 +27,7 @@
     "check:domains": "node scripts/checks/check-external-domains.mjs",
     "check:core": "node scripts/checks/check-core-boundary.mjs",
     "check:branching": "node scripts/checks/check-no-branching.mjs",
+    "check:release": "node scripts/checks/check-release.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

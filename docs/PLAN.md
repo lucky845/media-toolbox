@@ -28,6 +28,7 @@
 |---|---|
 | [`wasm-size.json`](wasm-size.json) | `scripts/build/build-wasm.mjs` |
 | [`benchmark-results.json`](benchmark-results.json) | `scripts/verify/benchmark.mjs` |
+| [`web-benchmark-results.json`](web-benchmark-results.json) | `scripts/verify/benchmark-web.mjs` |
 
 ## 归档
 
