@@ -64,6 +64,17 @@
 .dropzone-mark::after { rotate: 90deg; }
 .dropzone-title { color: var(--ink); font-weight: 700; }
 .dropzone-formats { color: var(--soft); font: .75rem/1.5 var(--mono); overflow-wrap: anywhere; }
+.tool-import[data-selected='true'] .dropzone {
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  justify-items: start;
+  column-gap: 12px;
+  row-gap: 2px;
+  padding: 9px 12px;
+  text-align: start;
+}
+.tool-import[data-selected='true'] .dropzone-mark { grid-row: 1 / 4; width: 34px; margin: 0; }
+.tool-import[data-selected='true'] .dropzone > :not(.dropzone-mark) { grid-column: 2; }
 
 /* ---- 能力徽标（主页 .badge / readout stamp 的语言）---- */
 .badge {

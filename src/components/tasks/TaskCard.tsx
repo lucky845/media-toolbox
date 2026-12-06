@@ -37,7 +37,7 @@ export const TaskCard = memo(function TaskCard({ item, onRemove }: { item: Queue
     <div className={`task ${item.status}`}>
       <div className="row" style={{ justifyContent: 'space-between', flexWrap: 'wrap' }}>
         <span className="mono" style={{ overflowWrap: 'anywhere' }}>{taskInputs(item.task).map((input) => input.name).join('、')}</span>
-        <span className="hint">{TASK_LABELS[item.task.kind]} · {pending ? '待保存' : LABELS[item.status]}</span>
+        <span className={`hint${pending ? ' task-pending-label' : ''}`}>{TASK_LABELS[item.task.kind]} · {pending ? '待保存' : LABELS[item.status]}</span>
       </div>
       {(item.status === 'running' || item.progressBeforeCompletion) && <ProgressBar item={item} />}
       {result && <p className="hint mono">{formatBytes(result.meta.inputBytes)} → {formatBytes(result.meta.outputBytes)}</p>}

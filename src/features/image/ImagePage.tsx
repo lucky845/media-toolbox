@@ -12,7 +12,7 @@ import type {
   ToolError,
 } from '@/backend/types';
 import { useCapabilities } from '@/state/capabilities';
-import { useQueue } from '@/state/queue';
+import { hasPendingOutputs, useQueue } from '@/state/queue';
 import { useSettings } from '@/state/settings';
 import { QueuePanel } from '@/components/tasks/QueuePanel';
 import { PreviewCompare } from './PreviewCompare';
@@ -40,6 +40,8 @@ export function ImagePage({ section }: { section?: string }) {
   const canvasHelpId = useId();
   const canvasErrorId = useId();
   const outputId = useId();
+  const formId = useId();
+  const resultsId = useId();
   const icoNoticeId = useId();
   const { caps, limits, status } = useCapabilities();
   const settings = useSettings();
@@ -55,6 +57,7 @@ export function ImagePage({ section }: { section?: string }) {
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
   const selectionProbe = useRef<AbortController | null>(null);
+  const resultsRef = useRef<HTMLDivElement>(null);
   const [meta, setMeta] = useState<ImageMeta | null>(null);
   const [probeError, setProbeError] = useState<ToolError | null>(null);
   const [limitBlocked, setLimitBlocked] = useState<string | null>(null);
@@ -66,6 +69,8 @@ export function ImagePage({ section }: { section?: string }) {
   const [resultUrl, setResultUrl] = useState<string | null>(null);
 
   const enqueue = useQueue((s) => s.enqueue);
+  const hasImageTasks = useQueue((state) => state.items.some((item) => item.task.kind === 'image.process'));
+  const pendingImageTasks = useQueue((state) => state.items.filter((item) => item.task.kind === 'image.process' && hasPendingOutputs(item)).length);
   const invalidCanvas = showFill ? canvasError(form, limits?.maxPixels) : null;
 
   useEffect(() => () => selectionProbe.current?.abort(), []);
@@ -242,10 +247,11 @@ export function ImagePage({ section }: { section?: string }) {
 
   const batchBytes = batch.reduce((sum, ref) => sum + ref.size, 0);
   const batchBytesKnown = batch.every((ref) => ref.size > 0);
+  const hasBackground = encode.format === 'jpeg' || encode.format === 'bmp';
 
   return (
-    <div className="col" style={{ gap: 16 }}>
-      <div className="card">
+    <div className="col image-workspace">
+      <div className="card tool-import" data-selected={!!selected}>
         <h2>导入</h2>
         {batch.length > 1 && (
           <p className="hint" role="status">
@@ -256,6 +262,51 @@ export function ImagePage({ section }: { section?: string }) {
         <DropZone accept={ACCEPT} onFiles={handleFiles}
           onNativeFiles={caps?.fileSystem.nativeFilePicker ? adoptFiles : undefined} onPick={handlePick} />
       </div>
+
+      <div className="card image-actions" data-selected={!!selected}>
+        <h2 className="sr-only" id={outputId}>输出</h2>
+        <label className="image-format">
+          <span>格式</span>
+          <select value={encode.format} onChange={(event) => {
+            setPreset('custom');
+            settings.setFormat(event.target.value as EncodeOptions['format']);
+          }}>
+            {availableFormats.map((format) => <option key={format} value={format}>{format.toUpperCase()}</option>)}
+          </select>
+        </label>
+        <button
+          className="primary image-run"
+          type="submit"
+          form={formId}
+          disabled={!selected || !canSubmit || submitting || (batch.length <= 1 && (!meta || !!limitBlocked || !!icoError))}
+          aria-describedby={encode.format === 'ico' ? icoNoticeId : undefined}
+        >
+          {submitting ? '正在准备批量任务…' : batch.length > 1 ? `批量处理 ${batch.length} 张` : '开始处理'}
+        </button>
+        <p className="hint image-action-description">{selected ? describeParams(params) : '选择图片后即可处理'}</p>
+        {hasImageTasks && (
+          <button type="button" className="image-results-link" aria-controls={resultsId} onClick={() => {
+            resultsRef.current?.focus({ preventScroll: true });
+            resultsRef.current?.scrollIntoView({ block: 'start' });
+          }}>
+            {pendingImageTasks > 0 ? `查看任务 · ${pendingImageTasks} 项待保存` : '查看图片任务'}
+          </button>
+        )}
+      </div>
+
+      {encode.format === 'ico' && (
+        <div id={icoNoticeId} role="status">
+          {batch.length <= 1 && icoError
+            ? <p className="notice danger">{icoError}</p>
+            : <p className="hint">ICO 输出宽和高均不能超过 256 像素。批量处理会跳过超限图片。</p>}
+        </div>
+      )}
+      {(encode.format === 'ico' || showTransform) && batchIcoErrors.length > 0 && (
+        <div className="notice danger image-preflight-errors" role="status">
+          <p>以下 {batchIcoErrors.length} 张图片未提交：</p>
+          <ul>{batchIcoErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>
+        </div>
+      )}
 
       {status === 'failed' && (
         <LimitNotice kind="capability" title="核心模块未加载">
@@ -314,16 +365,11 @@ export function ImagePage({ section }: { section?: string }) {
           </div>
       )}
 
-      <form
-        className="col"
-        style={{ gap: 16 }}
-        aria-labelledby={outputId}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (batch.length > 1) void runBatch();
-          else runSingle();
-        }}
-      >
+      <form id={formId} className="col image-workspace" aria-labelledby={outputId} noValidate onSubmit={(event) => {
+        event.preventDefault();
+        if (batch.length > 1) void runBatch();
+        else runSingle();
+      }}>
         <p className="hint">
           {current === 'all'
             ? '一次应用全部已设参数：裁剪 → 旋转和翻转 → 缩放 → 色彩 → 画布填充 → 编码。'
@@ -380,23 +426,6 @@ export function ImagePage({ section }: { section?: string }) {
                     setForm((f) => ({ ...f, scalePercent: Number(e.target.value) }))
                   }
                 />
-              </label>
-              <label className="col" style={{ gap: 4 }}>
-                <span className="hint">重采样滤波</span>
-                <select
-                  value={form.filter}
-                  onChange={(e) => {
-                    const v = e.target.value as typeof form.filter;
-                    settings.setFilter(v);
-                    setForm((f) => ({ ...f, filter: v }));
-                  }}
-                >
-                  <option value="lanczos3">Lanczos3（锐利）</option>
-                  <option value="catmull_rom">Catmull-Rom</option>
-                  <option value="gaussian">高斯（柔和）</option>
-                  <option value="triangle">线性（快）</option>
-                  <option value="nearest">最近邻（像素风）</option>
-                </select>
               </label>
             </div>
 
@@ -597,106 +626,63 @@ export function ImagePage({ section }: { section?: string }) {
           </fieldset>
         )}
 
-        <div className="card">
-          <h2 id={outputId}>输出</h2>
-          <div className="row" style={{ gap: 18 }}>
-            <label className="col" style={{ gap: 4 }}>
-              <span className="hint" id="image-format-label">格式</span>
-              <select
-                aria-labelledby="image-format-label"
-                value={encode.format}
-                onChange={(e) => {
-                  setPreset('custom');
-                  settings.setFormat(e.target.value as EncodeOptions['format']);
-                }}
-              >
-                {availableFormats.map((f) => (
-                  <option key={f} value={f}>
-                    {f.toUpperCase()}
-                  </option>
+        {needsBackgroundNotice(meta, encode, params.canvas) && (
+          <LimitNotice kind="fidelity" title="透明图将转为不透明">
+            {encode.format.toUpperCase()} 不支持透明度。可在高级设置中调整填充背景色。
+          </LimitNotice>
+        )}
+        <details className="card image-advanced">
+          <summary>高级设置</summary>
+          <div className="col">
+            {showTransform && (
+              <label className="image-format">
+                <span className="hint">重采样滤波</span>
+                <select value={form.filter} onChange={(event) => settings.setFilter(event.target.value as typeof form.filter)}>
+                  <option value="lanczos3">Lanczos3（锐利）</option>
+                  <option value="catmull_rom">Catmull-Rom</option>
+                  <option value="gaussian">高斯（柔和）</option>
+                  <option value="triangle">线性（快）</option>
+                  <option value="nearest">最近邻（像素风）</option>
+                </select>
+              </label>
+            )}
+            <label className="row">
+              <input type="checkbox" checked={settings.keepMetadata} onChange={(event) => settings.setKeepMetadata(event.target.checked)} />
+              <span>保留元数据（默认剥离 EXIF/GPS）</span>
+            </label>
+            {hasBackground && (
+              <div className="row">
+                <span className="hint">背景填充</span>
+                {(['r', 'g', 'b'] as const).map((channel) => (
+                  <label className="row" key={channel} style={{ gap: 6 }}>
+                    <span className="mono hint">{channel.toUpperCase()}</span>
+                    <input
+                      type="number"
+                      min={0}
+                      max={255}
+                      value={form.background[channel]}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          background: {
+                            ...current.background,
+                            [channel]: Math.max(0, Math.min(255, Number(event.target.value))),
+                          },
+                        }))
+                      }
+                      style={{ width: 64 }}
+                    />
+                  </label>
                 ))}
-              </select>
-            </label>
-
-            <label className="row" style={{ gap: 6 }}>
-              <input
-                type="checkbox"
-                checked={settings.keepMetadata}
-                onChange={(e) => settings.setKeepMetadata(e.target.checked)}
-              />
-              <span className="hint">保留元数据（默认剥离 EXIF/GPS）</span>
-            </label>
+              </div>
+            )}
           </div>
-
-          {encode.format === 'ico' && (
-            <div id={icoNoticeId} role="status">
-              {batch.length <= 1 && icoError
-                ? <p className="notice danger">{icoError}</p>
-                : <p className="hint">ICO 输出宽和高均不能超过 256 像素。批量处理会跳过超限图片。</p>}
-              {batchIcoErrors.length > 0 && (
-                <div className="notice danger">
-                  <p>以下 {batchIcoErrors.length} 张图片未提交：</p>
-                  <ul>{batchIcoErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>
-                </div>
-              )}
-            </div>
-          )}
-          {encode.format !== 'ico' && showTransform && validationMatches && batchIcoErrors.length > 0 && (
-            <div className="notice danger">
-              <p>以下 {batchIcoErrors.length} 张图片未提交：</p>
-              <ul>{batchIcoErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>
-            </div>
-          )}
-          {needsBackgroundNotice(meta, encode, params.canvas) && (
-            <div style={{ marginTop: 12 }}>
-              <LimitNotice kind="fidelity" title="透明图将转为不透明">
-                {encode.format.toUpperCase()} 不支持 alpha。将用下方背景色填充透明区域。
-              </LimitNotice>
-            </div>
-          )}
-          {(encode.format === 'jpeg' || encode.format === 'bmp') && (
-            <div className="row" style={{ marginTop: 12, gap: 14 }}>
-              <span className="hint">背景填充</span>
-              {(['r', 'g', 'b'] as const).map((c) => (
-                <label className="row" key={c} style={{ gap: 6 }}>
-                  <span className="mono hint">{c.toUpperCase()}</span>
-                  <input
-                    type="number"
-                    min={0}
-                    max={255}
-                    value={form.background[c]}
-                    onChange={(e) =>
-                      setForm((f) => ({
-                        ...f,
-                        background: {
-                          ...f.background,
-                          [c]: Math.max(0, Math.min(255, Number(e.target.value))),
-                        },
-                      }))
-                    }
-                    style={{ width: 64 }}
-                  />
-                </label>
-              ))}
-            </div>
-          )}
-
-          <div className="row" style={{ marginTop: 16 }}>
-            <button
-              className="primary"
-              type="button"
-              disabled={!selected || !canSubmit || submitting || (batch.length <= 1 && (!meta || !!limitBlocked || !!icoError))}
-              aria-describedby={encode.format === 'ico' ? icoNoticeId : undefined}
-              onClick={() => void (batch.length > 1 ? runBatch() : runSingle())}
-            >
-              {submitting ? '正在准备批量任务…' : batch.length > 1 ? `批量处理 ${batch.length} 张` : '开始处理'}
-            </button>
-            <span className="hint mono">{describeParams(params)}</span>
-          </div>
-        </div>
+        </details>
       </form>
 
-      <QueuePanel kind="image.process" />
+      <div className="col image-queue" data-has-items={hasImageTasks} id={resultsId} ref={resultsRef} tabIndex={-1} aria-label="图片任务">
+        <QueuePanel kind="image.process" />
+      </div>
     </div>
   );
 }

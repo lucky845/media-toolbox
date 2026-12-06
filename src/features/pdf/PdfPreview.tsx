@@ -220,72 +220,63 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
   const pageNumbers = reorder?.order ?? Array.from({ length: pageCount }, (_, i) => i + 1);
 
   return (
-    <div className="card" style={{ marginTop: 16 }}>
+    <div className={reorder ? 'card' : 'card pdf-export-workspace'}>
       <h2>{reorder ? '拖动缩略图调整顺序' : '页面预览与图片导出'}</h2>
-      {!reorder && <>
-      <div className="row" style={{ gap: 14, flexWrap: 'wrap' }}>
-        <label className="row" style={{ gap: 8 }}>
-          <span className="hint">DPI</span>
-          <select value={dpi} onChange={(e) => setDpi(Number(e.target.value))} disabled={busy}>
-            {dpiOptions.map((d) => (
-              <option key={d} value={d}>{d}{d === 120 ? '（默认）' : d >= 300 ? '（高，慢）' : ''}</option>
-            ))}
-          </select>
-        </label>
-        <label className="row" style={{ gap: 8 }}>
-          <span className="hint">格式</span>
-          <select value={format} onChange={(e) => setFormat(e.target.value as typeof format)} disabled={busy}>
-            <option value="png">PNG（无损）</option>
-            <option value="jpeg">JPEG</option>
-            <option value="webp">WebP</option>
-          </select>
-        </label>
-        {format !== 'png' && (
-          <label className="row" style={{ gap: 8 }}>
-            <span className="hint">质量</span>
-            <input type="range" min={0.5} max={1} step={0.05} value={quality} onChange={(e) => setQuality(Number(e.target.value))} disabled={busy} />
-            <span className="mono">{quality.toFixed(2)}</span>
+      {!reorder && (
+        <div className="col pdf-export-settings">
+          <div className="pdf-export-fields">
+            <label>
+              <span className="hint">DPI</span>
+              <select value={dpi} onChange={(event) => setDpi(Number(event.target.value))} disabled={busy}>
+                {dpiOptions.map((option) => (
+                  <option key={option} value={option}>{option}{option === 120 ? '（默认）' : option >= 300 ? '（高，慢）' : ''}</option>
+                ))}
+              </select>
+            </label>
+            <label>
+              <span className="hint">格式</span>
+              <select value={format} onChange={(event) => setFormat(event.target.value as typeof format)} disabled={busy}>
+                <option value="png">PNG（无损）</option>
+                <option value="jpeg">JPEG</option>
+                <option value="webp">WebP</option>
+              </select>
+            </label>
+            {format !== 'png' && (
+              <label className="pdf-export-wide">
+                <span className="hint">质量 <span className="mono">{quality.toFixed(2)}</span></span>
+                <input type="range" min={0.5} max={1} step={0.05} value={quality}
+                  onChange={(event) => setQuality(Number(event.target.value))} disabled={busy} />
+              </label>
+            )}
+            <label className="pdf-export-wide">
+              <span className="hint">导出范围</span>
+              <input type="text" value={rangeText} placeholder="留空导出全部" onChange={(event) => setRangeText(event.target.value)} disabled={busy} />
+            </label>
+          </div>
+          <label className="row">
+            <input type="checkbox" checked={longImage} onChange={(event) => setLongImage(event.target.checked)} disabled={busy} />
+            <span>拼成长图</span>
           </label>
-        )}
-        <label className="row" style={{ gap: 8 }}>
-          <span className="hint">导出范围</span>
-          <input type="text" value={rangeText} placeholder="留空导出全部" onChange={(e) => setRangeText(e.target.value)} style={{ width: 140 }} disabled={busy} />
-        </label>
-        <label className="row" style={{ gap: 8 }}>
-          <input type="checkbox" checked={longImage} onChange={(e) => setLongImage(e.target.checked)} disabled={busy} />
-          <span className="hint">拼成长图</span>
-        </label>
-      </div>
-
-      <div className="row" style={{ marginTop: 12, gap: 10 }}>
-        <button className="primary" onClick={() => void exportImages()} disabled={busy}>
-          {busy ? '导出中…' : batch ? `批量导出 ${batch.length} 份 PDF` : '导出为图片'}
-        </button>
-        {caps?.fileSystem.directoryPicker && (
-          <button type="button" onClick={() => void exportImages(true)} disabled={busy}>导出到目录</button>
-        )}
-        <span className="hint">仅渲染视口附近的页；导出范围{maxPages > 0 ? `最多 ${maxPages} 页` : '不限页数'}</span>
-      </div>
-      {exportTask && <ProgressBar item={exportTask} style={{ marginTop: 10 }} />}
-      {notice && <div className="notice info" style={{ marginTop: 10 }}><span>✓</span><div>{notice}</div></div>}
-
-      </>}
+          <div className="row pdf-export-actions">
+            <button className="primary" onClick={() => void exportImages()} disabled={busy}>
+              {busy ? '导出中…' : batch ? `批量导出 ${batch.length} 份 PDF` : '导出为图片'}
+            </button>
+            {caps?.fileSystem.directoryPicker && (
+              <button type="button" onClick={() => void exportImages(true)} disabled={busy}>导出到目录</button>
+            )}
+          </div>
+          {maxPages > 0 && <p className="hint">最多导出 {maxPages} 页。</p>}
+          {exportTask && <ProgressBar item={exportTask} />}
+          {notice && <p className="notice info" role="status">{notice}</p>}
+        </div>
+      )}
       <div
-        aria-label={reorder ? '页面顺序' : undefined}
+        className="pdf-preview-scroll"
+        data-reorder={!!reorder}
+        role="region"
+        tabIndex={0}
+        aria-label={reorder ? '页面顺序' : 'PDF 页面预览'}
         ref={rootRef}
-        style={{
-          marginTop: 14,
-          maxHeight: 620,
-          overflowY: 'auto',
-          border: '1px solid var(--line)',
-          background: '#0a1014',
-          padding: 12,
-          display: reorder ? 'grid' : 'flex',
-          gridTemplateColumns: reorder ? 'repeat(auto-fit, minmax(140px, 1fr))' : undefined,
-          flexDirection: 'column',
-          alignItems: 'center',
-          gap: 12,
-        }}
       >
         {pageNumbers.map((n, index) => (
           <div
@@ -307,7 +298,7 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
             } : undefined}
             style={{ width: '100%', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 4 }}
           >
-            <span className="hint mono" style={{ fontSize: 11 }}>{reorder ? `第 ${index + 1} 项 · 原第 ${n} 页` : `PAGE ${String(n).padStart(3, '0')}`}</span>
+            <span className="hint mono">{reorder ? `第 ${index + 1} 项 · 原第 ${n} 页` : `第 ${n} 页`}</span>
             {reorder && <div className="row" style={{ gap: 4 }}>
               <button type="button" disabled={reorder.disabled || index === 0}
                 aria-label={`前移原第 ${n} 页`} onClick={() => movePage(index, index - 1)}>前移</button>

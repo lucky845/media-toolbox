@@ -10,19 +10,19 @@ const outcomes = { succeeded: '成功', failed: '失败', cancelled: '已取消'
 const taskLabels: Readonly<Partial<Record<string, string>>> = TASK_LABELS;
 const dateFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'medium', timeStyle: 'short' });
 
-export function TaskCenterPage({ section }: { section: TaskRoute['section'] }) {
+export function TaskCenterPage({ section, lastToolHref }: { section: TaskRoute['section']; lastToolHref: string }) {
   return (
     <div className="activity-workspace">
       <nav className="activity-nav" aria-label="任务中心视图">
         <a href="#/tasks/queue" aria-current={section === 'queue' ? 'page' : undefined}>任务队列</a>
         <a href="#/tasks/history" aria-current={section === 'history' ? 'page' : undefined}>最近任务</a>
       </nav>
-      {section === 'queue' ? <TaskQueue /> : <TaskHistory />}
+      {section === 'queue' ? <TaskQueue lastToolHref={lastToolHref} /> : <TaskHistory />}
     </div>
   );
 }
 
-function TaskQueue() {
+function TaskQueue({ lastToolHref }: { lastToolHref: string }) {
   const hasItems = useQueue((state) => state.items.length > 0);
   const hasActive = useQueue((state) => state.items.some(isActive));
   const paused = useQueue((state) => state.paused);
@@ -30,19 +30,20 @@ function TaskQueue() {
 
   return (
     <div className="activity-queue">
-      {!hasActive && (
-        <div className="activity-section row">
-          <p>{paused ? '队列已暂停。' : '新任务会自动开始。'}</p>
-          <button type="button" className="ghost" onClick={() => setPaused(!paused)}>
-            {paused ? '继续队列' : '暂停队列（不取新任务）'}
-          </button>
-        </div>
-      )}
-      <QueuePanel />
       {!hasItems && (
         <div className="activity-section activity-empty">
           <h2>队列中暂无任务</h2>
-          <p className="hint">从工具栏目选择一项工具并开始处理，任务会显示在这里。</p>
+          <p className="hint">处理文件后，可以在这里查看进度和保存结果。</p>
+          <a className="activity-return" href={lastToolHref}>返回工具</a>
+        </div>
+      )}
+      <QueuePanel prioritizePending />
+      {!hasActive && (
+        <div className="row activity-queue-controls">
+          <span className="hint" role="status">{paused ? '队列已暂停' : '新任务会自动开始'}</span>
+          <button type="button" className={paused ? 'ghost' : undefined} onClick={() => setPaused(!paused)}>
+            {paused ? '继续队列' : '暂停队列（不取新任务）'}
+          </button>
         </div>
       )}
     </div>
