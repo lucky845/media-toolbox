@@ -9,7 +9,7 @@ const base = process.argv[2] ?? 'http://localhost:4173';
 const fixture = process.argv[3] ?? 'tests/fixtures/sample.pdf';
 
 const browser = await chromium.launch({ channel: process.env.PLAYWRIGHT_CHANNEL });
-const page = await browser.newPage({ acceptDownloads: true });
+const page = await browser.newPage({ acceptDownloads: true, viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
 
 const errors = [];
 page.on('pageerror', (e) => errors.push(`pageerror: ${e.message}`));

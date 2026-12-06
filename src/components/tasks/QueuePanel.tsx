@@ -9,13 +9,14 @@ import { TaskCard } from './TaskCard';
 import { runningPercent } from './ProgressBar';
 
 /** 批量队列面板：单任务进度 + 总进度 + 队列级暂停 */
-export function QueuePanel({ kind }: { kind?: TaskPayload['kind'] }) {
+export function QueuePanel({ kind, prioritizePending = false }: { kind?: TaskPayload['kind']; prioritizePending?: boolean }) {
   const [selection, setSelection] = useState<QueueItem | null>(null);
   const [feedback, setFeedback] = useState('');
   const confirmation = useRef<HTMLDialogElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const dialogTitle = useId();
   const dialogDescription = useId();
+  const showResultsFirst = useQueue((state) => prioritizePending && state.items.some(hasPendingOutputs));
 
   const remove = useCallback((item: QueueItem) => {
     if (useQueue.getState().remove(item.id)) {
@@ -32,6 +33,9 @@ export function QueuePanel({ kind }: { kind?: TaskPayload['kind'] }) {
     setSelection(item);
     confirmation.current?.showModal();
   }, [remove]);
+
+  const active = <ActiveTasks key="active" kind={kind} onRemove={requestRemoval} />;
+  const finished = <FinishedTasks key="finished" kind={kind} onRemove={requestRemoval} />;
 
   return (
     <>
@@ -55,8 +59,7 @@ export function QueuePanel({ kind }: { kind?: TaskPayload['kind'] }) {
           <button type="submit" value="remove" className="danger">丢弃并移除</button>
         </form>
       </dialog>
-      <ActiveTasks kind={kind} onRemove={requestRemoval} />
-      <FinishedTasks kind={kind} onRemove={requestRemoval} />
+      {showResultsFirst ? [finished, active] : [active, finished]}
     </>
   );
 }
@@ -127,20 +130,22 @@ function FinishedTasks({ kind, onRemove }: TaskListProps) {
   }
 
   return (
-    <div className="card">
-      <h2>已完成 · {finished.length} 项</h2>
-      <div className="row" style={{ marginBottom: 12 }}>
-        <button type="button" onClick={() => clearFinished(kind)} disabled={clearable === 0} className="ghost">
-          清除已完成
-        </button>
-        {canPickDirectory && (pendingFiles.length > 1 || savingBatch) && (
-          <button type="button" onClick={() => void saveToDirectory()} disabled={savingBatch}>
-            {savingBatch ? '正在批量保存…' : `保存 ${pendingFiles.length} 个文件到目录`}
-          </button>
-        )}
+    <div className="card finished-tasks" data-pending={pending > 0}>
+      <div className="finished-tasks-header">
+        <div>
+          <h2>{pending > 0 ? `待保存 · ${pending} 项` : `已完成 · ${finished.length} 项`}</h2>
+          {pending > 0 && <p className="hint">共 {finished.length} 项已结束，清理会保留待保存结果。</p>}
+        </div>
+        <div className="row">
+          {canPickDirectory && (pendingFiles.length > 1 || savingBatch) && (
+            <button type="button" className="primary" onClick={() => void saveToDirectory()} disabled={savingBatch}>
+              {savingBatch ? '正在批量保存…' : `保存 ${pendingFiles.length} 个文件到目录`}
+            </button>
+          )}
+          <button type="button" onClick={() => clearFinished(kind)} disabled={clearable === 0}>清除已完成</button>
+        </div>
       </div>
       {saveNotice && <p className="hint" role="status">{saveNotice}</p>}
-      {pending > 0 && <p className="hint">{pending} 项结果待保存，批量清除不会移除这些任务。</p>}
       {finished.map((item) => (
         <TaskCard key={item.id} item={item} onRemove={onRemove} />
       ))}

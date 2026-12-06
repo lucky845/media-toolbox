@@ -76,6 +76,55 @@ page.on('dialog', async (dialog) => {
 await page.reload();
 assert.deepEqual(unexpectedDialogs, []);
 
+const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+await mobile.goto(`${base}/#/image/all`);
+const imageGroup = mobile.getByRole('button', { name: '图片', exact: true });
+const pdfGroup = mobile.getByRole('button', { name: 'PDF', exact: true });
+const highlight = (group) => group.evaluate((button) => getComputedStyle(button).borderColor);
+const activeBorder = await highlight(imageGroup);
+const inactiveBorder = await highlight(pdfGroup);
+assert.notEqual(activeBorder, inactiveBorder);
+await pdfGroup.click();
+await mobile.mouse.move(380, 400);
+await mobile.getByRole('link', { name: '旋转', exact: true }).waitFor();
+assert.equal(await pdfGroup.getAttribute('aria-expanded'), 'true');
+assert.equal(await imageGroup.getAttribute('aria-expanded'), 'false');
+assert.equal(await highlight(pdfGroup), activeBorder);
+assert.equal(await highlight(imageGroup), inactiveBorder);
+await mobile.getByRole('link', { name: '旋转', exact: true }).click();
+await mobile.getByRole('heading', { name: '旋转', exact: true }).waitFor();
+await mobile.goto(`${base}/#/pdf/render`);
+const currentTool = mobile.getByRole('link', { name: '渲染图片', exact: true });
+await currentTool.waitFor();
+await currentTool.evaluate((link) => {
+  const item = link.getBoundingClientRect();
+  const strip = link.closest('ul').getBoundingClientRect();
+  if (item.left < strip.left || item.right > strip.right) throw new Error('当前 PDF 工具未滚动到可见位置');
+});
+const menu = mobile.getByLabel('更多选项');
+await menu.click();
+await mobile.getByRole('link', { name: '设置', exact: true }).waitFor();
+await menu.press('Escape');
+assert.equal(await mobile.getByRole('link', { name: '设置', exact: true }).count(), 0);
+await mobile.getByRole('link', { name: '任务中心' }).click();
+assert.equal(await mobile.getByRole('link', { name: '返回工具' }).getAttribute('href'), '#/pdf/render');
+await mobile.getByRole('link', { name: '返回工具' }).click();
+await mobile.getByRole('heading', { name: '渲染图片' }).waitFor();
+await mobile.goto(`${base}/#/image/all`);
+await mobile.locator('input[type="file"]').setInputFiles(fixture);
+await mobile.locator('.source-details').waitFor();
+const mobileRun = mobile.getByRole('button', { name: '开始处理' });
+assert.ok(await mobileRun.isEnabled());
+await mobile.getByText('高级设置', { exact: true }).scrollIntoViewIfNeeded();
+await mobileRun.evaluate((button) => {
+  const bounds = button.getBoundingClientRect();
+  const scroller = button.closest('main');
+  if (scroller.scrollTop === 0 || bounds.top < scroller.getBoundingClientRect().top || bounds.bottom > innerHeight) {
+    throw new Error('滚动图片参数时应保持处理按钮可见');
+  }
+});
+await mobile.close();
+
 const result = {
   meta: metaText.replace(/\n+/g, ' | '),
   task: taskText.replace(/\n+/g, ' | '),

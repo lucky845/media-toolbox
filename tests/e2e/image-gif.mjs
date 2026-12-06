@@ -28,7 +28,7 @@ try {
   });
   const format = page.getByRole('combobox', { name: '格式', exact: true });
   // Capabilities must expose supported encoders, not the wider ImageFormat union (AVIF is not built).
-  await page.waitForFunction(() => document.querySelectorAll('select[aria-labelledby="image-format-label"] option').length > 0);
+  await format.locator('option').first().waitFor({ state: 'attached' });
   const formats = await format.locator('option').evaluateAll((options) => options.map((option) => option.value));
   assert.ok(formats.includes('gif'));
   assert.ok(!formats.includes('avif'));

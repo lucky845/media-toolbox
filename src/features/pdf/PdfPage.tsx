@@ -263,7 +263,7 @@ export function PdfPage({ action }: { action: PdfAction }) {
 
   return (
     <div className="col" style={{ gap: 16 }}>
-      <div className="card">
+      <div className="card tool-import" data-selected={!!first}>
         <h2>导入 PDF</h2>
         <DropZone
           accept={ACCEPT}
@@ -286,23 +286,37 @@ export function PdfPage({ action }: { action: PdfAction }) {
             ))}
           </ol>
         )}
-        {probing && action === 'render' && <p className="hint" role="status">正在读取 PDF 信息…</p>}
+        {action === 'render' && (
+          <div className="pdf-import-feedback">
+            {!first && <p className="hint">导入 PDF 后可预览页面，选择范围并导出图片。</p>}
+            {first && (!previewBatch ? <p className="source-filename">{first.name}</p> : (
+              <details>
+                <summary>已选 {files.length} 份 PDF · 预览 {first.name}</summary>
+                <ul aria-label="批处理文件">{files.map((file, index) => <li key={index}>{file.name}</li>)}</ul>
+              </details>
+            ))}
+            {(probing || (meta && !meta.encrypted && !previewFile && !error)) && (
+              <p className="hint" role="status">正在读取 PDF…</p>
+            )}
+            {meta?.encrypted && <p className="notice" role="status">请先使用「移除密码」解密此文件。</p>}
+          </div>
+        )}
         {probeError && first && (
           <ErrorBanner error={{ ...probeError, message: `${first.name}：${probeError.message}` }} />
         )}
         {probeError && passwordBatch && <p className="hint">可移除无法读取的文件，或继续处理；批次会分别报告每份文件的结果。</p>}
         {meta && (
-          <dl className="kv" style={{ marginTop: 12 }}>
-            <dt>页数</dt><dd className="mono">{meta.pages}</dd>
-            <dt>大小</dt><dd className="mono">{formatBytes(meta.bytes)}</dd>
-            <dt>加密</dt><dd>{meta.encrypted ? '是' : '否'}</dd>
-            <dt>版本</dt><dd className="mono">{meta.version}</dd>
+          <dl className="kv pdf-source-details">
+            <div><dt>页数</dt><dd className="mono">{meta.pages}</dd></div>
+            <div><dt>大小</dt><dd className="mono">{formatBytes(meta.bytes)}</dd></div>
+            <div><dt>加密</dt><dd>{meta.encrypted ? '是' : '否'}</dd></div>
+            <div><dt>版本</dt><dd className="mono">{meta.version}</dd></div>
           </dl>
         )}
       </div>
 
-      <div className="card">
-        <h2>{action === 'render' ? '渲染设置' : '处理设置'}</h2>
+      {action !== 'render' && <div className="card">
+        <h2>处理设置</h2>
 
         {passwordAction && (
           <label className="row" style={{ gap: 8 }}>
@@ -321,10 +335,6 @@ export function PdfPage({ action }: { action: PdfAction }) {
             </li>
           ))}</ul>
         )}
-        {files.length > 1 && action === 'render' && (
-          <ul aria-label="批处理文件">{files.map((file, index) => <li key={index}>{file.name}</li>)}</ul>
-        )}
-        {meta?.encrypted && action === 'render' && <p className="hint">请先使用「移除密码」解密此文件。</p>}
         {useRanges && (
           <div className="row" style={{ marginTop: 14, gap: 14 }}>
             <label className="row" style={{ gap: 8 }}>
@@ -349,32 +359,22 @@ export function PdfPage({ action }: { action: PdfAction }) {
           </label>
         )}
 
-        {action !== 'render' && (
-          <div className="row" style={{ marginTop: 16 }}>
-            <button type="button" className="primary" onClick={run} disabled={cannotRun !== null}
-              aria-describedby={cannotRun ? runHintId : undefined}>
-              {busy ? '处理中…' : '执行'}
-            </button>
-            <span className="hint" id={runHintId} role="status">{cannotRun}</span>
-          </div>
-        )}
-        {action !== 'render' && runAction === action && pdfTask && (
+        <div className="row" style={{ marginTop: 16 }}>
+          <button type="button" className="primary" onClick={run} disabled={cannotRun !== null}
+            aria-describedby={cannotRun ? runHintId : undefined}>
+            {busy ? '处理中…' : '执行'}
+          </button>
+          <span className="hint" id={runHintId} role="status">{cannotRun}</span>
+        </div>
+        {runAction === action && pdfTask && (
           <ProgressBar item={pdfTask} style={{ marginTop: 12 }} />
         )}
-        {action === 'render' && (
-          <div className="notice info" style={{ marginTop: 14 }}>
-            <span>↓</span><div>渲染在下方「页面预览与图片导出」区完成：支持按需预览、DPI/格式选择、页码范围与长图拼接。</div>
-          </div>
-        )}
-      </div>
+      </div>}
 
       {(action === 'render' || action === 'reorder') && previewFile && meta && !meta.encrypted && (
         <PdfPreview key={selectionVersion.current} file={previewFile} pageCount={meta.pages} onError={setError}
           reorder={action === 'reorder' ? { order, setOrder, disabled: busy } : undefined}
           batch={previewBatch} />
-      )}
-      {action === 'render' && !previewFile && !error && !meta?.encrypted && (
-        <div className="card"><span className="hint">{first ? '正在读取 PDF…' : '请选择 PDF 文件'}</span></div>
       )}
 
       <div role="status" hidden={runAction !== action || (!outputStatus && !result)}>

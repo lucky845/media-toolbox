@@ -5,6 +5,7 @@ import '@/styles/global.css';
 import '@/styles/layout.css';
 import '@/styles/components.css';
 import '@/styles/image.css';
+import '@/styles/pdf.css';
 import '@/styles/tasks.css';
 import '@/styles/settings.css';
 import { installPdfJsMapCompat } from '@/backend/web/pdfMapCompat';

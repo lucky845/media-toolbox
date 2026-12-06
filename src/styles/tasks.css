@@ -55,9 +55,13 @@
 .task.cancelled::before {
   background: var(--dim);
 }
+.task-pending-label { color: var(--cyan); font-weight: 650; }
+.finished-tasks[data-pending='true'] { border-color: var(--cyan-dim); }
+.finished-tasks-header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 14px; margin-bottom: 14px; }
+.finished-tasks-header h2 { margin-bottom: 0; }
 
 .queue-feedback:not(:empty) { margin-bottom: 12px; }
-.queue-feedback:empty { margin: 0; }
+.queue-feedback:empty { position: absolute; margin: 0; }
 .queue-remove-dialog { width: min(28rem, calc(100% - 32px)); margin: auto; padding: 22px; color: var(--ink); background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
 .queue-remove-dialog:modal { overscroll-behavior: contain; }
 .queue-remove-dialog::backdrop { background: rgba(0, 0, 0, .62); overflow: hidden; overscroll-behavior: contain; }
@@ -69,7 +73,23 @@
 
 .activity-section h3 { margin: 0; color: var(--ink); font-size: .96rem; font-weight: 650; overflow-wrap: anywhere; }
 
-.activity-empty { text-align: center; padding-block: 42px; }
+.activity-queue { display: flex; flex-direction: column; gap: 12px; }
+.activity-queue-controls { justify-content: end; }
+.activity-empty { display: grid; justify-items: center; gap: 8px; text-align: center; padding-block: 38px; }
+.activity-empty h2 { margin: 0; }
+.activity-return {
+  display: inline-flex;
+  align-items: center;
+  min-height: 42px;
+  margin-top: 8px;
+  padding-inline: 16px;
+  border-radius: 8px;
+  color: var(--bg);
+  background: var(--cyan);
+  font-size: .875rem;
+  font-weight: 700;
+}
+.activity-return:hover { color: var(--bg); background: var(--primary-hover); text-decoration: none; }
 .activity-history-header { display: flex; align-items: start; justify-content: space-between; gap: 18px; }
 .activity-history-list { display: grid; gap: 8px; list-style: none; margin: 16px 0 0; padding: 0; }
 .activity-history-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--line-soft); border-radius: 8px; }

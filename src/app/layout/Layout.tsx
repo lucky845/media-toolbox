@@ -6,6 +6,8 @@ import { ToolIcon } from './ToolIcon';
 
 export function Layout({ route, children }: { route: Route; children: React.ReactNode }) {
   const mainRef = useRef<HTMLElement>(null);
+  const toolNav = useRef<HTMLElement>(null);
+  const mobileMenu = useRef<HTMLDetailsElement>(null);
   const group = TOOL_GROUPS.find((item) => item.id === route.group);
   const tool = group?.tools.find((item) => item.id === route.section);
   const toolGroupId = group?.id;
@@ -24,7 +26,19 @@ export function Layout({ route, children }: { route: Route; children: React.Reac
   }, [toolGroupId, route.section]);
   useEffect(() => {
     mainRef.current?.scrollTo(0, 0);
+    if (mobileMenu.current) mobileMenu.current.open = false;
   }, [route.group, route.section]);
+  useEffect(() => {
+    const list = toolNav.current?.querySelector<HTMLElement>('.tool-list[data-mobile-expanded="true"]');
+    const active = list?.querySelector<HTMLElement>('a[aria-current="page"]');
+    if (!list || !active || list.scrollWidth <= list.clientWidth) return;
+    const item = active.getBoundingClientRect();
+    const strip = list.getBoundingClientRect();
+    const shift = item.left < strip.left + 4
+      ? item.left - strip.left - 4
+      : Math.max(0, item.right - strip.right + 4);
+    list.scrollLeft += shift;
+  }, [mobileGroup, route.section]);
   const { status, summary, error, load } = useCapabilities();
 
   useEffect(() => {
@@ -98,18 +112,33 @@ export function Layout({ route, children }: { route: Route; children: React.Reac
             <a className="help-link" href="#/tasks/queue" aria-current={route.group === 'tasks' ? 'location' : undefined}>
               任务中心
             </a>
-            <a className="help-link" href="#/settings" aria-current={route.group === 'settings' ? 'page' : undefined}>
+            <a className="help-link workspace-secondary" href="#/settings" aria-current={route.group === 'settings' ? 'page' : undefined}>
               设置
             </a>
-            <a className="help-link" href="#/help" aria-current={route.group === 'help' ? 'page' : undefined}>
+            <a className="help-link workspace-secondary" href="#/help" aria-current={route.group === 'help' ? 'page' : undefined}>
               能力与限制
             </a>
+            <details className="workspace-menu" ref={mobileMenu} onBlur={(event) => {
+              if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false;
+            }} onKeyDown={(event) => {
+              if (event.key !== 'Escape' || !event.currentTarget.open) return;
+              event.currentTarget.open = false;
+              event.currentTarget.querySelector('summary')?.focus();
+            }}>
+              <summary className="help-link" aria-label="更多选项">更多</summary>
+              <div className="workspace-menu-links">
+                <a className="help-link" href="#/settings" aria-current={route.group === 'settings' ? 'page' : undefined}
+                  onClick={() => { if (mobileMenu.current) mobileMenu.current.open = false; }}>设置</a>
+                <a className="help-link" href="#/help" aria-current={route.group === 'help' ? 'page' : undefined}
+                  onClick={() => { if (mobileMenu.current) mobileMenu.current.open = false; }}>能力与限制</a>
+              </div>
+            </details>
           </nav>
         </div>
       </header>
 
       <div className="workspace-shell">
-        <nav className="tool-sidebar" aria-label="工具栏目">
+        <nav className="tool-sidebar" aria-label="工具栏目" ref={toolNav}>
           <ul className="mobile-tool-groups">
             {TOOL_GROUPS.map((item) => (
               <li key={item.id}>
@@ -118,7 +147,6 @@ export function Layout({ route, children }: { route: Route; children: React.Reac
                   className="tool-group-trigger"
                   aria-controls={`tools-${item.id}`}
                   aria-expanded={mobileGroup === item.id}
-                  aria-current={route.group === item.id ? 'true' : undefined}
                   onClick={() => setMobileGroup((current) => current === item.id ? null : item.id)}
                 >
                   <span className="tool-group-icon"><ToolIcon name={item.id} /></span>
