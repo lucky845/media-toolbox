@@ -1,13 +1,12 @@
-// PDF 页面虚拟化预览：按页渲染、只把视口附近的页放进 DOM、canvas 位图按 LRU 回收。
-// 渲染全部在 getPdfRenderBackend()（主线程 pdf.js + 自带解析 Worker）完成；
-// 这里只负责「何时请求哪一页」以及把 ImageBitmap 画到 <canvas> 上。
+// PDF 预览只为视口附近的页面分配画布像素，页框保留尺寸供滚动定位。
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ProgressBar } from '@/components/tasks/ProgressBar';
 import { getBackend } from '@/backend';
-import { getPdfRenderBackend, PdfRenderBackend } from '@/backend/web/pdfRenderBackend';
-import { submitTask, useTaskProgress } from '@/state/queue';
+import { PdfRenderBackend } from '@/backend/web/pdfRenderBackend';
+import { saveOutputBatch, submitTask, taskOutputs, useTaskProgress } from '@/state/queue';
 import { useCapabilities } from '@/state/capabilities';
+import { isToolError, messageOf } from '@/shared/errors';
 import type { InputRef, PageRange, ToolError } from '@/backend/types';
 
 interface PdfPreviewProps {
@@ -17,8 +16,6 @@ interface PdfPreviewProps {
   reorder?: { order: number[]; setOrder: (order: number[]) => void; disabled: boolean };
   onError: (error: ToolError) => void;
 }
-
-const LOCAL_MAX_BITMAPS = 12;
 
 function parseRanges(text: string, pageCount: number): PageRange[] {
   if (!text.trim()) return [{ from: 1, toInclusive: pageCount }];
@@ -37,6 +34,7 @@ function parseRanges(text: string, pageCount: number): PageRange[] {
 export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPreviewProps) {
   // 阈值来自 capabilities，不在渲染层/UI 硬编码（规格 D10）。
   const { caps } = useCapabilities();
+  const isReorder = !!reorder;
   const maxPages = caps?.pdf.maxPages ?? 100;
   const maxDpi = caps?.pdf.maxDpi ?? 200;
   const dpiOptions = [72, 120, 150, 200, 300, 400].filter((d) => d <= maxDpi);
@@ -45,7 +43,6 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
   const [quality, setQuality] = useState(0.9);
   const [rangeText, setRangeText] = useState(`1-${Math.min(pageCount, 3)}`);
   const [longImage, setLongImage] = useState(false);
-  const [visible, setVisible] = useState<Set<number>>(() => new Set([1, 2, 3].filter((p) => p <= pageCount)));
   const [exportTask, setTaskId] = useTaskProgress();
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -61,106 +58,114 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasRefs = useRef(new Map<number, HTMLCanvasElement>());
-  const bitmaps = useRef(new Map<number, ImageBitmap>());
-  const acRef = useRef<AbortController | null>(null);
+  const rendererRef = useRef<PdfRenderBackend | null>(null);
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
 
-  // 换文件或换 DPI：位图尺寸语义变了，全部作废
   useEffect(() => {
-    bitmaps.current.clear();
-    getPdfRenderBackend().clearCache();
-  }, [file, dpi]);
+    const renderer = new PdfRenderBackend(file);
+    rendererRef.current = renderer;
+    return () => renderer.dispose();
+  }, [file]);
 
-  useEffect(() => () => {
-    acRef.current?.abort();
-    bitmaps.current.clear();
+  const setCanvasRef = useCallback((canvas: HTMLCanvasElement | null) => {
+    if (!canvas) return;
+    const number = Number(canvas.closest<HTMLElement>('[data-page]')?.dataset.page);
+    canvasRefs.current.set(number, canvas);
+    return () => {
+      canvas.width = 0;
+      canvasRefs.current.delete(number);
+    };
   }, []);
 
-  const draw = useCallback((n: number) => {
-    const canvas = canvasRefs.current.get(n);
-    const bmp = bitmaps.current.get(n);
-    if (!canvas || !bmp) return;
-    if (canvas.width !== bmp.width) canvas.width = bmp.width;
-    if (canvas.height !== bmp.height) canvas.height = bmp.height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bmp, 0, 0);
-  }, []);
-
-  const setCanvasRef = useCallback((n: number) => (el: HTMLCanvasElement | null) => {
-    if (!el) {
-      canvasRefs.current.delete(n);
-      return;
-    }
-    canvasRefs.current.set(n, el);
-    draw(n);
-  }, [draw]);
-
-  // 虚拟化：只有进入（含 300px 预取区）的页才渲染，离开的页从任务集合移除
   useEffect(() => {
     const root = rootRef.current;
-    if (!root) return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        setVisible((prev) => {
-          const next = new Set(prev);
-          for (const entry of entries) {
-            const n = Number((entry.target as HTMLElement).dataset.page);
-            if (!Number.isFinite(n)) continue;
-            if (entry.isIntersecting) next.add(n);
-            else next.delete(n);
-          }
-          return next;
-        });
-      },
-      { root, rootMargin: '300px 0px', threshold: 0 },
-    );
-    for (const el of Array.from(root.querySelectorAll<HTMLElement>('[data-page]'))) io.observe(el);
-    return () => io.disconnect();
-  }, [pageCount]);
+    const renderer = rendererRef.current;
+    if (!root || !renderer) return;
 
-  // 按可见集合逐页渲染；缓存命中直接画，未命中才调用后端
-  useEffect(() => {
-    const ac = new AbortController();
-    acRef.current = ac;
-    void (async () => {
-      for (const n of Array.from(visible).sort((a, b) => a - b)) {
-        if (ac.signal.aborted) return;
-        if (bitmaps.current.has(n)) {
-          draw(n);
-          continue;
-        }
+    // Scrolling only changes the pending pages and does not rerender the React page list.
+    const visible = new Set<number>();
+    const pending = new Set<number>();
+    let width = 0;
+    let disposed = false;
+    let active: { number: number; controller: AbortController } | undefined;
+
+    function clearCanvas(number: number) {
+      const canvas = canvasRefs.current.get(number);
+      if (canvas?.width) canvas.width = 0;
+    }
+
+    const renderPending = async () => {
+      if (active || !width) return;
+      for (const number of pending) {
+        if (disposed || !width) return;
+        pending.delete(number);
+        const canvas = canvasRefs.current.get(number);
+        if (!canvas || canvas.width || !canvas.clientWidth) continue;
+        const controller = new AbortController();
+        const { signal } = controller;
+        active = { number, controller };
         try {
-          const r = await getPdfRenderBackend().renderPreviewPage(file, n, dpi, ac.signal);
-          if (ac.signal.aborted) {
-            r.bitmap.close();
-            return;
+          const backingWidth = Math.ceil(canvas.clientWidth * window.devicePixelRatio);
+          const source = await renderer.renderPreviewPage(number, dpi, backingWidth, signal);
+          try {
+            if (signal.aborted) continue;
+            canvas.width = source.width;
+            canvas.height = source.height;
+            canvas.parentElement!.style.aspectRatio = `${source.width} / ${source.height}`;
+            canvas.getContext('2d')?.drawImage(source, 0, 0);
+          } finally {
+            source.width = 0;
           }
-          bitmaps.current.set(n, r.bitmap);
-          // 本地 LRU 上限：超出的位图关掉，下次滚动到再按需渲染
-          while (bitmaps.current.size > LOCAL_MAX_BITMAPS) {
-            const oldest = bitmaps.current.keys().next().value as number | undefined;
-            if (oldest === undefined) break;
-            bitmaps.current.get(oldest)?.close();
-            bitmaps.current.delete(oldest);
-            const canvas = canvasRefs.current.get(oldest);
-            if (canvas) {
-              const ctx = canvas.getContext('2d');
-              ctx?.clearRect(0, 0, canvas.width, canvas.height);
-            }
-          }
-          draw(n);
         } catch (e) {
-          if (!ac.signal.aborted) onErrorRef.current(e as ToolError);
+          if (!signal.aborted) onErrorRef.current(e as ToolError);
+        } finally {
+          active = undefined;
         }
       }
-    })();
-    return () => ac.abort();
-  }, [visible, dpi, file, draw]);
+    };
 
-  const exportImages = useCallback(async () => {
+    const intersection = new IntersectionObserver((entries) => {
+      if (disposed) return;
+      for (const { target, isIntersecting } of entries) {
+        const number = Number((target as HTMLElement).dataset.page);
+        if (isIntersecting) {
+          if (!visible.has(number)) pending.add(number);
+          visible.add(number);
+        } else {
+          visible.delete(number);
+          pending.delete(number);
+          if (active?.number === number) active.controller.abort();
+          clearCanvas(number);
+        }
+      }
+      void renderPending();
+    }, { root, rootMargin: '300px 0px' });
+    for (const el of root.querySelectorAll('[data-page]')) intersection.observe(el);
+
+    const resize = new ResizeObserver(([entry]) => {
+      if (disposed) return;
+      const nextWidth = Math.round(entry!.contentRect.width);
+      if (nextWidth === width) return;
+      width = nextWidth;
+      active?.controller.abort();
+      for (const number of visible) {
+        clearCanvas(number);
+        pending.add(number);
+      }
+      void renderPending();
+    });
+    resize.observe(root);
+    return () => {
+      disposed = true;
+      intersection.disconnect();
+      resize.disconnect();
+      active?.controller.abort();
+      for (const number of visible) clearCanvas(number);
+    };
+  }, [file, dpi, pageCount, isReorder]);
+
+  const exportImages = useCallback(async (toDirectory = false) => {
     const ranges = parseRanges(rangeText, pageCount);
     if (!ranges.length) {
       onErrorRef.current({ code: 'INVALID_PARAMS', message: '请填写有效的页码范围', retryable: false, desktopHint: false });
@@ -171,51 +176,46 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
     setNotice(null);
     try {
       const backend = await getBackend();
+      const directory = toDirectory ? await backend.pickOutputDirectory?.() : undefined;
+      if (toDirectory && !directory) return;
       const sources = batch ?? [{ file, name: file.name, size: file.size }];
       const outcomes = await Promise.allSettled(sources.map(async (input, index) => {
-        const out = await submitTask({
+        const stem = input.name.replace(/\.pdf$/i, '');
+        const { id, result } = await submitTask({
           kind: 'pdf.render', input,
           params: { dpi, pages: rangeText.trim() ? ranges : [], format, quality, background: '#ffffff', longImage },
-        }, batch ? undefined : { onQueued: setTaskId }, async (payload, options) => {
+        }, batch ? { outputNamePrefix: `${stem}-${index + 1}-` } : { onQueued: setTaskId }, async (payload, options) => {
           if (payload.kind !== 'pdf.render') throw new Error('Expected PDF render task');
-          const source = payload.input.file ?? (backend.readPdf
+          const source = (index === 0 ? file : payload.input.file) ?? (backend.readPdf
             ? new File([await backend.readPdf(payload.input)], payload.input.name, { type: 'application/pdf' })
             : undefined);
           if (!source) throw new Error('无法读取 PDF');
           // Each queued export owns its document/cache, independent of preview and other jobs.
-          const renderer = new PdfRenderBackend();
-          let result;
+          const renderer = new PdfRenderBackend(source);
           try {
-            result = await renderer.render(source, payload.params, options, options.signal, maxPages);
+            return await renderer.render(payload.params, options, maxPages);
           } finally {
             renderer.dispose();
           }
-          if (!batch) return result;
-          const stem = input.name.replace(/\.pdf$/i, '');
-          const nameOutput = (name: string) => `${stem}-${index + 1}-${name}`;
-          return { ...result, outputName: nameOutput(result.outputName), outputs: result.outputs?.map((output) => ({
-            ...output, name: nameOutput(output.name),
-          })) };
         });
-        const outputs = out.outputs?.length ? out.outputs : [{ bytes: out.bytes, name: out.outputName }];
-        let saved = 0;
-        for (const item of outputs) {
-          if (await backend.saveOutput(item.bytes, item.name, { directDownload: true }) !== 'cancelled') saved++;
-        }
-        return { saved, total: outputs.length };
+        return saveOutputBatch(taskOutputs(result).map(({ name }, index) => ({ id, index, name })), {
+          directDownload: true, directory: directory ?? undefined,
+        });
       }));
       const failures = outcomes.flatMap((outcome, index) => outcome.status === 'rejected'
-        ? [`${sources[index]?.name}：${outcome.reason?.message ?? String(outcome.reason)}`] : []);
+        ? [`${sources[index]?.name}：${outcome.reason?.message ?? String(outcome.reason)}`] : outcome.value.errors);
       if (!batch && outcomes[0]?.status === 'rejected') throw outcomes[0].reason;
       const totals = outcomes.reduce((sum, outcome) => outcome.status === 'fulfilled'
-        ? { saved: sum.saved + outcome.value.saved, total: sum.total + outcome.value.total } : sum, { saved: 0, total: 0 });
-      setNotice(`已导出 ${totals.saved} / ${totals.total} 张图片${failures.length ? `。${failures.join('；')}` : ''}`);
+        ? { done: sum.done + outcome.value.saved + outcome.value.downloaded, total: sum.total + outcome.value.total } : sum, { done: 0, total: 0 });
+      const pending = totals.done < totals.total ? '。未保存的图片可在任务中心重新保存' : '';
+      const action = toDirectory ? '已保存' : caps?.fileSystem.nativeFilePicker ? '已导出' : '已发起下载';
+      setNotice(`${action} ${totals.done} / ${totals.total} 张图片${failures.length ? `。${failures.join('；')}` : ''}${pending}`);
     } catch (e) {
-      onErrorRef.current(e as ToolError);
+      onErrorRef.current(isToolError(e) ? e : { code: 'IO', message: messageOf(e), retryable: true, desktopHint: false });
     } finally {
       setBusy(false);
     }
-  }, [file, pageCount, dpi, format, quality, rangeText, longImage, batch, maxPages, setTaskId]);
+  }, [file, pageCount, dpi, format, quality, rangeText, longImage, batch, maxPages, setTaskId, caps?.fileSystem.nativeFilePicker]);
 
   const pageNumbers = reorder?.order ?? Array.from({ length: pageCount }, (_, i) => i + 1);
 
@@ -261,6 +261,9 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
         <button className="primary" onClick={() => void exportImages()} disabled={busy}>
           {busy ? '导出中…' : batch ? `批量导出 ${batch.length} 份 PDF` : '导出为图片'}
         </button>
+        {caps?.fileSystem.directoryPicker && (
+          <button type="button" onClick={() => void exportImages(true)} disabled={busy}>导出到目录</button>
+        )}
         <span className="hint">仅渲染视口附近的页；导出范围{maxPages > 0 ? `最多 ${maxPages} 页` : '不限页数'}</span>
       </div>
       {exportTask && <ProgressBar item={exportTask} style={{ marginTop: 10 }} />}
@@ -311,16 +314,14 @@ export function PdfPreview({ file, pageCount, onError, reorder, batch }: PdfPrev
               <button type="button" disabled={reorder.disabled || index === pageNumbers.length - 1}
                 aria-label={`后移原第 ${n} 页`} onClick={() => movePage(index, index + 1)}>后移</button>
             </div>}
-            <canvas
-              ref={setCanvasRef(n)}
-              style={{
-                maxWidth: '100%',
-                height: 'auto',
-                background: '#fff',
-                border: '1px solid var(--line)',
-                aspectRatio: 'auto',
-              }}
-            />
+            <div style={{ width: '100%', maxWidth: reorder ? undefined : 860, aspectRatio: '3 / 4', position: 'relative' }}>
+              <canvas
+                ref={setCanvasRef}
+                width={0}
+                height={0}
+                style={{ position: 'absolute', inset: 0, width: '100%', height: '100%', background: '#fff', border: '1px solid var(--line)' }}
+              />
+            </div>
           </div>
         ))}
       </div>

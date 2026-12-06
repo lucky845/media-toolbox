@@ -1,6 +1,7 @@
 // 文档/视频 Worker：加载 core_doc 分包并调用 wasm 导出。
 // 与 image.worker.ts 同一套协议（src/backend/web/workers/protocol.ts），只是加载不同的 wasm 包。
 
+import { transferableBuffer } from '@/shared/byteBuffers';
 import { loadWasmModule } from '../wasmLoader';
 import { PROTOCOL_VERSION, type FromWorker, type ToWorker } from './protocol';
 
@@ -63,7 +64,8 @@ function toBytes(b64: string): Uint8Array {
 }
 
 async function init(glueUrl: string, wasmUrl: string): Promise<void> {
-  const mod = (await import(/* @vite-ignore */ glueUrl)) as DocGlue;
+  // An absolute URL keeps Vite from adding ?import to a public file in development.
+  const mod = (await import(/* @vite-ignore */ new URL(glueUrl, self.location.href).href)) as DocGlue;
   const loaded = await loadWasmModule(wasmUrl);
   mod.initSync({ module: loaded.module });
   glue = mod;
@@ -104,7 +106,7 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
         return;
       }
       try {
-        const meta = JSON.parse(glue.pdf_probe(new Uint8Array(msg.input.slice(0))));
+        const meta = JSON.parse(glue.pdf_probe(new Uint8Array(msg.input)));
         send({ v: PROTOCOL_VERSION, type: 'probed', taskId: msg.taskId, meta });
       } catch (e) {
         send({ v: PROTOCOL_VERSION, type: 'error', taskId: msg.taskId, error: errObj(e) as never });
@@ -225,7 +227,6 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
           }
         }
 
-        // 用 ArrayBuffer 显式构造，避免 TS 把 .buffer 推断为 ArrayBufferLike（可能是 SharedArrayBuffer）
         send({
           v: PROTOCOL_VERSION,
           type: 'log',
@@ -234,8 +235,9 @@ self.onmessage = async (ev: MessageEvent<ToWorker>) => {
           message: `outputName=${outputName}`,
         });
 
-        const artifacts = outputs?.map(({ name, bytes }) => ({ name, output: Uint8Array.from(bytes).buffer }));
-        const out = artifacts?.[0]?.output ?? Uint8Array.from(bytes).buffer;
+        // wasm-bindgen returns independent output bytes, which this worker can transfer.
+        const artifacts = outputs?.map(({ name, bytes }) => ({ name, output: transferableBuffer(bytes) }));
+        const out = artifacts?.[0]?.output ?? transferableBuffer(bytes);
         const transfer = artifacts?.length ? artifacts.map(({ output }) => output) : [out];
         send(
           {

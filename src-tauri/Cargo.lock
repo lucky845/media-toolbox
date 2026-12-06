@@ -2243,11 +2243,12 @@ dependencies = [
 
 [[package]]
 name = "media-toolbox-desktop"
-version = "0.2.9"
+version = "0.2.10"
 dependencies = [
  "media-core",
  "media-native",
  "media-ports",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",

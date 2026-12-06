@@ -13,8 +13,10 @@
  */
 
 import * as MP4Box from 'mp4box';
+import { waitWithAbort } from '@/shared/waitWithAbort';
 import { Muxer as Mp4Muxer, ArrayBufferTarget as Mp4Target } from 'mp4-muxer';
 import { Muxer as WebmMuxer, ArrayBufferTarget as WebmTarget } from 'webm-muxer';
+import { WEB_VIDEO_MAX_BYTES } from './videoCapabilities';
 import type {
   ErrorCode,
   InputRef,
@@ -34,29 +36,15 @@ function asToolError(e: unknown): ToolError {
   return toolError('INTERNAL', '视频转码失败', String(e));
 }
 
-interface RawSample {
-  cts: number;
-  duration: number;
-  timescale: number;
-  data: Uint8Array;
-  isKey: boolean;
-}
-
-interface ParsedMp4 {
-  buffer: MP4Box.MP4BoxBuffer;
+interface Mp4Tracks {
+  parser: MP4Box.ISOFile;
   movie: MP4Box.Movie;
   video: MP4Box.Track;
   audio?: MP4Box.Track;
 }
 
-interface Demuxed {
-  videoDescription?: Uint8Array;
-  videoSamples: RawSample[];
-  audioSamples: RawSample[];
-}
-
 /** 从 mp4box 的私有 AVC configuration box 拼出 WebCodecs 需要的 avcC 记录。 */
-function avcDescription(mp4: MP4Box.ISOFile, trackId: number, buffer: ArrayBuffer): Uint8Array | undefined {
+async function avcDescription(mp4: MP4Box.ISOFile, trackId: number, file: File, signal: AbortSignal): Promise<Uint8Array | undefined> {
   // mp4box 的 onReady 里拿到的 Track（movie.videoTracks[0]）是「拍平」的元数据对象，
   // 没有 mdia/minf/stbl/stsd 盒子树；必须从 ISOFile.getTrackById 取原始 track 才能访问 avcC。
   const t = mp4.getTrackById(trackId) as unknown as {
@@ -66,25 +54,23 @@ function avcDescription(mp4: MP4Box.ISOFile, trackId: number, buffer: ArrayBuffe
   if (!box || box.size <= 8) return undefined;
   const from = box.start + 8;
   const to = box.start + box.size;
-  if (from < 0 || to > buffer.byteLength || to <= from) return undefined;
-  return new Uint8Array(buffer.slice(from, to));
+  if (from < 0 || to > file.size || to <= from) return undefined;
+  return new Uint8Array(await waitWithAbort(file.slice(from, to).arrayBuffer(), signal));
 }
 
-/** Race an asynchronous stage with interruption, even when the browser API has no signal support. */
-function waitForVideoStep<T>(step: Promise<T>, signal: AbortSignal): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
-    if (signal.aborted) abort();
-    else signal.addEventListener('abort', abort, { once: true });
-    void step.then(
-      (value) => { signal.removeEventListener('abort', abort); resolve(value); },
-      (error) => { signal.removeEventListener('abort', abort); reject(error); },
+const MP4_PROBE_CHUNK_BYTES = 64 * 1024;
+const MP4_PROBE_SCAN_BYTES = 1024 * 1024;
+const SAMPLE_WINDOW_BYTES = 512 * 1024;
+
+function validateVideoFile(file: File): void {
+  if (file.size > WEB_VIDEO_MAX_BYTES) {
+    throw toolError(
+      'INPUT_TOO_LARGE',
+      '视频超过 200 MB，在线版无法处理',
+      `当前 ${(file.size / 1024 / 1024).toFixed(1)} MB。请用桌面版处理大文件。`,
+      true,
     );
-  });
-}
-
-/** 解析容器（不解码），供 probe 与 run 共用。 */
-async function parseMp4(file: File, signal?: AbortSignal): Promise<ParsedMp4> {
+  }
   if (!/\.mp4$/i.test(file.name) && file.type !== 'video/mp4') {
     throw toolError(
       'UNSUPPORTED_FORMAT',
@@ -93,19 +79,34 @@ async function parseMp4(file: File, signal?: AbortSignal): Promise<ParsedMp4> {
       true,
     );
   }
-  const read = file.arrayBuffer();
-  const buffer = (await (signal ? waitForVideoStep(read, signal) : read)) as MP4Box.MP4BoxBuffer;
+}
+
+async function readMp4Tracks(file: File, signal?: AbortSignal): Promise<Mp4Tracks> {
   signal?.throwIfAborted();
-  buffer.fileStart = 0;
   const mp4 = MP4Box.createFile();
   let movie: MP4Box.Movie | undefined;
   let parseError: string | undefined;
+  let offset = 0;
+  let bytesRead = 0;
   mp4.onReady = (info) => { movie = info; };
   mp4.onError = (_module, message) => { parseError = message; };
   try {
-    mp4.appendBuffer(buffer);
+    while (offset < file.size && (!movie || movie.isFragmented) && !parseError) {
+      const chunkSize = !movie && bytesRead >= MP4_PROBE_SCAN_BYTES ? MP4_PROBE_SCAN_BYTES : MP4_PROBE_CHUNK_BYTES;
+      const end = Math.min(offset + chunkSize, file.size);
+      const chunk = await waitWithAbort(file.slice(offset, end).arrayBuffer(), signal) as MP4Box.MP4BoxBuffer;
+      signal?.throwIfAborted();
+      chunk.fileStart = offset;
+      bytesRead += chunk.byteLength;
+      const next = mp4.appendBuffer(chunk);
+      const mediaBox = mp4.mdats.at(-1);
+      const mediaEnd = mediaBox?.start === undefined ? 0 : mediaBox.start + mediaBox.size;
+      offset = Math.max(end, next ?? 0, mediaEnd);
+    }
     mp4.flush();
+    if (movie?.isFragmented) movie = mp4.getInfo();
   } catch (error) {
+    signal?.throwIfAborted();
     throw toolError('DECODE_FAILED', 'MP4 解析失败', String(error), true);
   }
   if (parseError) throw toolError('DECODE_FAILED', 'MP4 解析失败', parseError, true);
@@ -124,64 +125,27 @@ async function parseMp4(file: File, signal?: AbortSignal): Promise<ParsedMp4> {
       true,
     );
   }
-  return { buffer, movie, video, audio: movie.audioTracks[0] };
+  return { parser: mp4, movie, video, audio: movie.audioTracks[0] };
 }
 
-/** MP4Box 同步处理完整缓冲区，在 appendBuffer/flush 期间分批交付压缩样本。 */
-function extractSamples(parsed: ParsedMp4, keepAudio: boolean, warn: (m: string) => void): Demuxed {
-  const { buffer, video } = parsed;
-  const audio = keepAudio ? parsed.audio : undefined;
-  const videoSamples: RawSample[] = [];
-  const audioSamples: RawSample[] = [];
-  // 元数据探测会丢弃已读取的媒体数据。重新解析并在读取期间收集样本。
-  const extractor = MP4Box.createFile();
-  let extractionError: string | undefined;
-  extractor.onError = (_module, message) => { extractionError = message; };
-  extractor.onSamples = (id, _user, samples) => {
-    const dest = id === video.id ? videoSamples : id === audio?.id ? audioSamples : null;
-    if (!dest) return;
-    for (const s of samples) {
-      if (!s.data) continue;
-      dest.push({
-        cts: s.cts,
-        duration: s.duration,
-        timescale: s.timescale,
-        // MP4Box allocates a separate buffer per sample; keep that buffer, not a copy.
-        data: s.data,
-        isKey: s.is_sync === true,
-      });
+function readSamples(file: File, signal: AbortSignal) {
+  let start = 0;
+  let window = new Uint8Array(0);
+  return async (sample: MP4Box.Sample): Promise<Uint8Array> => {
+    signal.throwIfAborted();
+    const end = sample.offset + sample.size;
+    if (sample.offset < start || end > start + window.length) {
+      start = sample.offset;
+      window = new Uint8Array(0);
+      const limit = Math.min(file.size, Math.max(end, start + SAMPLE_WINDOW_BYTES));
+      window = new Uint8Array(await waitWithAbort(file.slice(start, limit).arrayBuffer(), signal));
+      signal.throwIfAborted();
     }
+    return window.subarray(sample.offset - start, end - start);
   };
-  extractor.onReady = () => {
-    extractor.setExtractionOptions(video.id, null, { nbSamples: Math.max(1, video.nb_samples || 1) });
-    if (audio) extractor.setExtractionOptions(audio.id, null, { nbSamples: Math.max(1, audio.nb_samples || 1) });
-    extractor.start();
-  };
-  try {
-    extractor.appendBuffer(buffer);
-    extractor.flush();
-  } catch (error) {
-    throw toolError('DECODE_FAILED', '视频样本提取失败', String(error), true);
-  } finally {
-    extractor.stop();
-  }
-  if (extractionError) throw toolError('DECODE_FAILED', '视频样本提取失败', extractionError, true);
-  if (!videoSamples.length) {
-    throw toolError('DECODE_FAILED', '视频轨为空', 'MP4 中没有可提取的视频样本。', true);
-  }
-  // 容器里的 nb_samples 由写入方填写，实测并不总是与实际可读样本一致。
-  // 只要取到了样本就继续，用量差异记一条警告，避免把可用文件误判为损坏。
-  const missingVideo = video.nb_samples - videoSamples.length;
-  const missingAudio = audio ? audio.nb_samples - audioSamples.length : 0;
-  if (missingVideo > 0 || missingAudio > 0) {
-    warn(
-      `容器声明的样本数与实际读取不一致（视频缺 ${Math.max(0, missingVideo)}，音频缺 ${Math.max(0, missingAudio)}），按已读取的样本继续。`,
-    );
-  }
-  return { videoDescription: avcDescription(extractor, video.id, buffer), videoSamples, audioSamples };
 }
 
-function sampleUs(s: RawSample): { timestamp: number; duration: number } {
+function sampleUs(s: MP4Box.Sample): { timestamp: number; duration: number } {
   const scale = s.timescale > 0 ? s.timescale : 1_000_000;
   return {
     timestamp: Math.round((s.cts * 1_000_000) / scale),
@@ -191,61 +155,54 @@ function sampleUs(s: RawSample): { timestamp: number; duration: number } {
 
 const AUDIO_PASSTHROUGH_CODECS = new Set(['mp4a.40.2', 'mp4a.40.5']);
 
-/** 供 capabilities() 使用：探测本浏览器实际支持的编解码器（不打开文件）。 */
-export async function videoCodecSupport(): Promise<{ decoders: string[]; encoders: string[] }> {
-  const check = async (api: 'VideoDecoder' | 'VideoEncoder', codec: string) => {
-    if (!(api in globalThis)) return false;
-    try {
-      const ctor = (globalThis as unknown as Record<string, {
-        isConfigSupported: (c: Record<string, unknown>) => Promise<{ supported: boolean }>;
-      }>)[api]!;
-      return (await ctor.isConfigSupported({
-        codec,
-        width: 640,
-        height: 360,
-        ...(api === 'VideoEncoder' ? { bitrate: 800_000, framerate: 30 } : {}),
-      })).supported;
-    } catch {
-      return false;
-    }
-  };
-  const decodeCandidates = ['avc1.42E01E', 'avc1.4D401F', 'avc1.640028', 'vp09.00.10.08', 'vp8', 'av01.0.04M.08'];
-  const encodeCandidates = ['avc1.42E01E', 'avc1.4D401F', 'avc1.640028', 'vp09.00.10.08', 'vp8'];
-  const decoders = (await Promise.all(decodeCandidates.map(async (c) => (await check('VideoDecoder', c)) ? c : null)))
-    .filter((c): c is string => c !== null);
-  const encoders = (await Promise.all(encodeCandidates.map(async (c) => (await check('VideoEncoder', c)) ? c : null)))
-    .filter((c): c is string => c !== null);
-  return { decoders, encoders };
-}
-
-/**
- * 本环境**真实可用**的视频引擎（纯函数，供 capabilities() 使用）。
- *
- * 契约里预留了 `ffmpeg-wasm` 枚举，但它尚未接线（见 docs/ARCHITECTURE.md D6 与
- * docs/CAPABILITIES.md：计划中、需用户手动点击下载，当前未实现）。能力探测必须只报
- * 跑得通的引擎——否则诊断信息会把一个不存在的引擎报成「可用」，用户会误以为支持。
- * 因此这里只声明已实现的 WebCodecs。
- */
-export function webVideoEngines(videoEncoder: boolean, videoDecoder: boolean): ('webcodecs')[] {
-  return videoEncoder && videoDecoder ? ['webcodecs'] : [];
-}
-
-function probe(file: File): Promise<VideoProbeResult> {
-  return parseMp4(file).then(({ movie, video, audio }) => {
-    const durationSec = movie.timescale > 0 ? movie.duration / movie.timescale : 0;
-    const videoSec = video.timescale > 0 ? video.duration / video.timescale : 0;
-    const denom = videoSec > 0 ? videoSec : durationSec;
+function displayGeometry(video: MP4Box.Track) {
+  const width = video.track_width || video.video?.width || 0;
+  const height = video.track_height || video.video?.height || 0;
+  // The track axes use 16.16 fixed point, and the perspective terms use 2.30.
+  const axisUnit = 1 << 16;
+  const perspectiveUnit = 1 << 30;
+  const [a = axisUnit, b = 0, u = 0, c = 0, d = axisUnit, v = 0, , , w = perspectiveUnit] = video.matrix;
+  const swapsAxes = a === 0 && d === 0 && Math.abs(b) === axisUnit && Math.abs(c) === axisUnit;
+  const reversesAxis = b === 0 && c === 0 && Math.abs(a) === axisUnit && Math.abs(d) === axisUnit &&
+    (a < 0 || d < 0);
+  if (u === 0 && v === 0 && w === perspectiveUnit && (swapsAxes || reversesAxis)) {
     return {
-      codec: video.codec,
-      width: video.track_width || video.video?.width || 0,
-      height: video.track_height || video.video?.height || 0,
-      durationSec,
-      frameRate: denom > 0 ? Math.round((video.nb_samples / denom) * 100) / 100 : 0,
-      hasAudio: Boolean(audio),
-      audioCodec: audio?.codec,
-      audioPassthrough: Boolean(audio && AUDIO_PASSTHROUGH_CODECS.has(audio.codec)),
+      width: swapsAxes ? height : width,
+      height: swapsAxes ? width : height,
+      axes: { a: a / axisUnit, b: b / axisUnit, c: c / axisUnit, d: d / axisUnit },
     };
-  });
+  }
+  return { width, height };
+}
+
+async function probe(file: File, signal?: AbortSignal): Promise<VideoProbeResult> {
+  signal?.throwIfAborted();
+  validateVideoFile(file);
+  const { movie, video, audio } = await readMp4Tracks(file, signal);
+  const durationSec = movieDuration(movie);
+  const videoSec = trackDuration(video);
+  const denom = videoSec > 0 ? videoSec : durationSec;
+  const { width, height } = displayGeometry(video);
+  return {
+    codec: video.codec,
+    width,
+    height,
+    durationSec,
+    frameRate: denom > 0 ? Math.round((video.nb_samples / denom) * 100) / 100 : 0,
+    hasAudio: Boolean(audio),
+    audioCodec: audio?.codec,
+    audioPassthrough: Boolean(audio && AUDIO_PASSTHROUGH_CODECS.has(audio.codec)),
+  };
+}
+
+function trackDuration(track: MP4Box.Track): number {
+  return track.timescale > 0 ? (track.duration || track.samples_duration) / track.timescale : 0;
+}
+
+function movieDuration(movie: MP4Box.Movie): number {
+  return movie.duration > 0 && movie.timescale > 0
+    ? movie.duration / movie.timescale
+    : Math.max(0, ...movie.tracks.map(trackDuration));
 }
 
 /** 选择浏览器实际支持的编码器配置（按兼容性优先）。 */
@@ -316,31 +273,21 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
   const { signal } = opts;
   signal.throwIfAborted();
   const fileBytes = file.size;
-  // 视频阈值独立于图片：≤200 MB、≤5 分钟（规格 §13；caps.video.maxBytes 为唯一来源）。
-  const VIDEO_MAX_BYTES = 200 * 1024 * 1024;
-  if (fileBytes > VIDEO_MAX_BYTES) {
-    throw toolError(
-      'INPUT_TOO_LARGE',
-      '视频超过 200 MB，在线版无法处理',
-      `当前 ${(fileBytes / 1024 / 1024).toFixed(1)} MB。请用桌面版处理大文件。`,
-      true,
-    );
-  }
-  const decoded = await parseMp4(file, signal);
+  validateVideoFile(file);
+  const decoded = await readMp4Tracks(file, signal);
   signal.throwIfAborted();
-  const durationSec = decoded.movie.timescale > 0 ? decoded.movie.duration / decoded.movie.timescale : 0;
+  const durationSec = movieDuration(decoded.movie);
   if (durationSec > 300) {
     throw toolError('DURATION_LIMIT', '视频超过 5 分钟，在线版无法处理', `当前 ${durationSec.toFixed(1)} 秒。`, true);
   }
 
-  const srcW = decoded.video.track_width || decoded.video.video?.width || 0;
-  const srcH = decoded.video.track_height || decoded.video.video?.height || 0;
+  const { width: srcW, height: srcH, axes } = displayGeometry(decoded.video);
   if (srcW <= 0 || srcH <= 0) throw toolError('DECODE_FAILED', '无法读取视频尺寸');
 
   const scale = Math.min(100, Math.max(10, Math.round(params.scalePercent)));
   const outW = Math.max(2, Math.round((srcW * scale) / 100 / 2) * 2);
   const outH = Math.max(2, Math.round((srcH * scale) / 100 / 2) * 2);
-  const videoSec = decoded.video.timescale > 0 ? decoded.video.duration / decoded.video.timescale : durationSec;
+  const videoSec = trackDuration(decoded.video) || durationSec;
   const srcFps = videoSec > 0 ? decoded.video.nb_samples / videoSec : 30;
   const requestedFps = Math.min(60, Math.max(0, Math.round(params.fps)));
   const targetFps = requestedFps > 0 && requestedFps < srcFps ? requestedFps : 0;
@@ -348,10 +295,21 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
   const bitrateMbps = Math.min(12, Math.max(0.4, params.bitrateMbps));
   const bitrate = Math.round(bitrateMbps * 1_000_000);
 
-  const keepAudio = params.container === 'mp4' && params.keepAudio && Boolean(decoded.audio) &&
-    AUDIO_PASSTHROUGH_CODECS.has(decoded.audio?.codec ?? '');
+  const supportedAudio = params.container === 'mp4' && params.keepAudio && decoded.audio &&
+    AUDIO_PASSTHROUGH_CODECS.has(decoded.audio.codec) ? decoded.audio : undefined;
+  const readable = ({ offset, size }: MP4Box.Sample) => offset >= 0 && size > 0 && offset + size <= fileBytes;
+  const videoSamples = decoded.parser.getTrackSamplesInfo(decoded.video.id).filter(readable);
+  const audioSamples = supportedAudio ? decoded.parser.getTrackSamplesInfo(supportedAudio.id).filter(readable) : [];
+  const keepAudio = audioSamples.length > 0;
+  if (!videoSamples.length) throw toolError('DECODE_FAILED', '视频轨为空', 'MP4 中没有可提取的视频样本。', true);
+  const missingVideo = decoded.video.nb_samples - videoSamples.length;
+  const missingAudio = (supportedAudio?.nb_samples ?? 0) - audioSamples.length;
+  if (missingVideo > 0 || missingAudio > 0) {
+    opts.onLog?.({ level: 'warn', message: `容器中的部分样本无法读取（视频缺 ${missingVideo}，音频缺 ${missingAudio}），按可用样本继续。`, at: Date.now() });
+  }
+  const videoDescription = await avcDescription(decoded.parser, decoded.video.id, file, signal);
 
-  const { codec: encoderCodec, config: encoderConfig } = await waitForVideoStep(
+  const { codec: encoderCodec, config: encoderConfig } = await waitWithAbort(
     chooseEncoder(params.container, outW, outH, outputFps, bitrate, signal), signal,
   );
   signal.throwIfAborted();
@@ -377,7 +335,7 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
             sampleRate: decoded.audio?.audio?.sample_rate ?? 44100,
           }
         : undefined,
-      fastStart: 'in-memory',
+      fastStart: { expectedVideoChunks: videoSamples.length, expectedAudioChunks: audioSamples.length },
       firstTimestampBehavior: 'offset',
     });
     muxer = m;
@@ -397,9 +355,6 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
 
   opts.onProgress({ done: 0, total: 1, phase: 'decoding', unit: 'frames' });
   signal.throwIfAborted();
-  const extracted = extractSamples(decoded, keepAudio, (message) => {
-    opts.onLog?.({ level: 'warn', message, at: Date.now() });
-  });
 
   let decoder: VideoDecoder | undefined;
   let encoder: VideoEncoder | undefined;
@@ -429,7 +384,7 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
   let firstFrameTime: number | undefined;
   let lastFrameSlot = -1;
   let processedCount = 0;
-  let canvas: OffscreenCanvas | undefined;
+  let canvasContext: OffscreenCanvasRenderingContext2D | undefined;
 
   const encodeFrame = (frame: VideoFrame) => {
     let outputFrame: VideoFrame | undefined;
@@ -447,12 +402,20 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
         duration = Math.round((slot + 1) * 1_000_000 / targetFps) - start;
         lastFrameSlot = slot;
       }
-      if (frame.displayWidth !== outW || frame.displayHeight !== outH) {
-        canvas ??= new OffscreenCanvas(outW, outH);
-        const ctx = canvas.getContext('2d', { alpha: false });
-        if (!ctx) throw toolError('ENCODE_FAILED', '无法创建 2D 画布');
-        ctx.drawImage(frame, 0, 0, outW, outH);
-        outputFrame = new VideoFrame(canvas, { timestamp, duration });
+      if (axes || frame.displayWidth !== outW || frame.displayHeight !== outH) {
+        if (!canvasContext) {
+          const ctx = new OffscreenCanvas(outW, outH).getContext('2d', { alpha: false });
+          if (!ctx) throw toolError('ENCODE_FAILED', '无法创建 2D 画布');
+          if (axes) {
+            const { a, b, c, d } = axes;
+            // Draw a unit rectangle, translating reversed axes back onto the canvas.
+            ctx.setTransform(a * outW, b * outH, c * outW, d * outH,
+              a < 0 || c < 0 ? outW : 0, b < 0 || d < 0 ? outH : 0);
+          }
+          canvasContext = ctx;
+        }
+        canvasContext.drawImage(frame, 0, 0, axes ? 1 : outW, axes ? 1 : outH);
+        outputFrame = new VideoFrame(canvasContext.canvas, { timestamp, duration });
       } else if (targetFps) {
         outputFrame = new VideoFrame(frame, { timestamp, duration });
       }
@@ -467,8 +430,8 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
   // for a lower target fps must not make the bar reach 100% early.
   const reportProgress = () => {
     opts.onProgress({
-      done: Math.min(processedCount, extracted.videoSamples.length),
-      total: extracted.videoSamples.length,
+      done: Math.min(processedCount, videoSamples.length),
+      total: videoSamples.length,
       phase: 'encoding',
       unit: 'frames',
     });
@@ -496,9 +459,9 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
     });
     decoder.configure({
       codec: decoded.video.codec,
-      codedWidth: srcW,
-      codedHeight: srcH,
-      description: extracted.videoDescription,
+      codedWidth: decoded.video.video?.width || decoded.video.track_width || srcW,
+      codedHeight: decoded.video.video?.height || decoded.video.track_height || srcH,
+      description: videoDescription,
       hardwareAcceleration: 'no-preference',
     });
 
@@ -513,17 +476,20 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
 
     // Limit submitted decode work as well as the decoded backlog. Do not flush
     // between batches: the decoder needs to retain reference/reordered frames.
-    for (let i = 0; i < extracted.videoSamples.length; i += 1) {
+    const readVideoSample = readSamples(file, signal);
+    for (let i = 0; i < videoSamples.length; i += 1) {
       while (!failure && (decoder.decodeQueueSize + frames.length >= queueLimit ||
         encoder.encodeQueueSize >= queueLimit)) await sleep0();
       checkFailure();
-      const s = extracted.videoSamples[i]!;
+      const s = videoSamples[i]!;
+      const data = await readVideoSample(s);
+      checkFailure();
       const { timestamp, duration } = sampleUs(s);
       decoder.decode(new EncodedVideoChunk({
-        type: s.isKey ? 'key' : 'delta',
+        type: s.is_sync ? 'key' : 'delta',
         timestamp,
         duration,
-        data: s.data,
+        data,
       }));
       processedCount = i + 1;
     }
@@ -537,9 +503,10 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
     await flush(encoder);
     // AAC 码流透传：mp4-muxer 会从采样率/声道数生成 AudioSpecificConfig。
     if (keepAudio && addAudio) {
-      for (const s of extracted.audioSamples) {
+      const readAudioSample = readSamples(file, signal);
+      for (const s of audioSamples) {
         const { timestamp, duration } = sampleUs(s);
-        addAudio(new EncodedAudioChunk({ type: 'key', timestamp, duration, data: s.data }));
+        addAudio(new EncodedAudioChunk({ type: 'key', timestamp, duration, data: await readAudioSample(s) }));
       }
     }
 
@@ -571,14 +538,14 @@ async function transcodeVideo(file: File, params: VideoTranscodeParams, opts: Ru
 }
 
 export interface VideoBackendLike {
-  probe(input: InputRef): Promise<VideoProbeResult>;
+  probe(input: InputRef, signal?: AbortSignal): Promise<VideoProbeResult>;
   run(input: InputRef, params: VideoTranscodeParams, opts: RunOptions): Promise<TaskResult>;
 }
 
 const singleton: VideoBackendLike = {
-  probe: (input) => {
+  probe: (input, signal) => {
     if (!input.file) throw toolError('IO', '视频探测需要浏览器文件对象');
-    return probe(input.file);
+    return probe(input.file, signal);
   },
   run: (input, params, opts) => {
     if (!input.file) throw toolError('IO', '视频转码需要浏览器文件对象');

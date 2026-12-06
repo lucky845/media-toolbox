@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { DropZone } from '@/components/DropZone';
 import { ErrorBanner } from '@/components/ErrorBanner';
 import { DesktopCta, LimitNotice } from '@/components/LimitNotice';
@@ -23,6 +23,7 @@ export function VideoPage() {
   const [form, setForm] = useState<VideoFormState>(() => defaultForm());
   const [error, setError] = useState<ToolError | null>(null);
   const [busy, setBusy] = useState(false);
+  const [probing, setProbing] = useState(false);
   const [item, setTaskId] = useTaskProgress();
   const paused = useQueue((state) => state.paused);
   const setPaused = useQueue((state) => state.setPaused);
@@ -30,22 +31,35 @@ export function VideoPage() {
   const running = item?.status === 'running';
   const [result, setResult] = useState<string | null>(null);
   const controller = useRef<AbortController | null>(null);
+  const selectionVersion = useRef(0);
+  const selectionProbe = useRef<AbortController | null>(null);
+
+  useEffect(() => () => selectionProbe.current?.abort(), []);
 
   const loadInput = useCallback(async (ref: InputRef) => {
+    if (controller.current) return;
+    selectionVersion.current++;
+    selectionProbe.current?.abort();
+    const request = new AbortController();
+    selectionProbe.current = request;
+    const { signal } = request;
     setError(null);
     setProbe(null);
     setResult(null);
     setTaskId(null);
     setFile(ref);
-    setBusy(true);
+    setProbing(true);
     try {
       const backend = await getBackend();
+      if (signal.aborted) return;
       if (!backend.probeVideo) throw new Error('当前形态不支持视频探测');
-      setProbe(await backend.probeVideo(ref));
+      const nextProbe = await backend.probeVideo(ref, signal);
+      if (!signal.aborted) setProbe(nextProbe);
     } catch (e) {
-      setError(e as ToolError);
+      if (!signal.aborted) setError(e as ToolError);
     } finally {
-      setBusy(false);
+      if (selectionProbe.current === request) selectionProbe.current = null;
+      if (!signal.aborted) setProbing(false);
     }
   }, [setTaskId]);
 
@@ -55,13 +69,17 @@ export function VideoPage() {
   };
 
   const pick = useCallback(async () => {
-    const backend = await getBackend();
-    const refs = await backend.pickFiles(accept, false);
-    if (refs[0]) await loadInput(refs[0]);
+    const version = selectionVersion.current;
+    try {
+      const [ref] = await (await getBackend()).pickFiles(accept, false);
+      if (ref && version === selectionVersion.current) await loadInput(ref);
+    } catch (e) {
+      if (version === selectionVersion.current && !controller.current) setError(e as ToolError);
+    }
   }, [accept, loadInput]);
 
   const run = useCallback(async () => {
-    if (!file || busy) return;
+    if (!file || !probe || probing || controller.current) return;
     setError(null);
     setResult(null);
     setBusy(true);
@@ -69,9 +87,11 @@ export function VideoPage() {
     controller.current = ac;
     const task: TaskPayload = { kind: 'video.transcode', input: file, params: buildParams(form) };
     try {
-      const out = await submitTask(task, { signal: ac.signal, onQueued: setTaskId });
-      const backend = await getBackend();
-      await backend.saveOutput(out.bytes, out.outputName);
+      const { id, result: out } = await submitTask(task, { signal: ac.signal, onQueued: setTaskId });
+      if (out.bytes.length && await useQueue.getState().saveOutput(id, 0) === 'cancelled') {
+        setResult(`已生成 ${out.outputName}，可在任务中心保存。`);
+        return;
+      }
       setResult(`已生成 ${out.outputName}（${out.bytes.length > 0 ? `${formatBytes(out.bytes.length)}，` : ''}${out.meta.savingsText}）`);
     } catch (e) {
       setError(e as ToolError);
@@ -79,7 +99,7 @@ export function VideoPage() {
       controller.current = null;
       setBusy(false);
     }
-  }, [file, busy, form, setTaskId]);
+  }, [file, probe, probing, form, setTaskId]);
 
   const cancel = useCallback(() => {
     controller.current?.abort();
@@ -141,7 +161,7 @@ export function VideoPage() {
               </dd>
             </dl>
           )}
-          {browserGuidance && sizeBlocked && (
+          {browserGuidance && sizeBlocked && error?.code !== 'INPUT_TOO_LARGE' && (
             <div style={{ marginTop: 12 }}>
               <DesktopCta reason={`文件 ${formatBytes(file.size)}，超过在线版 ${formatBytes(videoMaxBytes)} 上限。`} />
             </div>
@@ -194,6 +214,7 @@ export function VideoPage() {
       {error && <ErrorBanner error={error} onDismiss={() => setError(null)} />}
 
       <div role="status" aria-live="polite">
+        {probing && '正在读取视频信息'}
         {queued && (paused ? '已排队：队列已暂停' : '已排队：等待空闲处理槽位')}
         {running && '正在转码'}
       </div>
@@ -208,7 +229,7 @@ export function VideoPage() {
       )}
 
       <div className="row">
-        <button type="button" className="btn" disabled={!file || !probe || busy || !caps?.video.available || Boolean(sizeBlocked || durationBlocked)} onClick={run}>
+        <button type="button" className="btn" disabled={!file || !probe || probing || busy || !caps?.video.available || Boolean(sizeBlocked || durationBlocked)} onClick={run}>
           {queued ? '排队中…' : busy ? '处理中…' : '开始转码'}
         </button>
         {result && <span className="hint">{result}</span>}

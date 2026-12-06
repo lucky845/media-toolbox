@@ -4,7 +4,7 @@
 // 所以阈值都留了余量，且分成 fail / warn 两级。
 
 import { readdir, stat } from 'node:fs/promises';
-import { join, resolve, extname } from 'node:path';
+import { join, resolve, extname, relative, sep } from 'node:path';
 import { gzipSync, brotliCompressSync, constants } from 'node:zlib';
 import { readFile } from 'node:fs/promises';
 
@@ -37,7 +37,7 @@ const files = [];
 let total = 0;
 for await (const f of walk(dist)) {
   const s = await stat(f);
-  files.push({ path: f, size: s.size, rel: f.replace(dist + '/', '') });
+  files.push({ path: f, size: s.size, rel: relative(dist, f).split(sep).join('/') });
   total += s.size;
 }
 
@@ -65,6 +65,13 @@ for (const f of files.filter((f) => extname(f.path) === '.js')) {
 }
 
 // ---- wasm ----
+const outputPaths = new Set(files.map((f) => f.rel));
+for (const { rel } of files) {
+  const versioned = /^wasm\/[0-9a-f]{16}\/(core_(?:image|doc)(?:\.js|_bg\.wasm))$/.exec(rel);
+  if (versioned && outputPaths.has(`wasm/${versioned[1]}`)) {
+    fails.push(`wasm/${versioned[1]} 重复发布，应只保留版本化路径 ${rel}`);
+  }
+}
 // 阈值以 Brotli 传输体积衡量：原始大小不是用户实际下载量，
 // 用原始字节比较会与 docs/BUDGET.md 的 `br` 口径错配。
 const wasmFiles = files.filter((f) => f.path.endsWith('.wasm'));

@@ -9,6 +9,7 @@ mod paths;
 pub(crate) use paths::{binary_path, libreoffice_path};
 
 use serde::Serialize;
+use std::path::Path;
 use std::process::Command;
 
 #[derive(Debug, Default, Serialize)]
@@ -52,6 +53,14 @@ fn parse_encoders(listing: &str) -> Vec<String> {
         .collect()
 }
 
+pub(crate) fn video_encoders(ffmpeg: &Path) -> Vec<String> {
+    Command::new(ffmpeg)
+        .args(["-hide_banner", "-encoders"])
+        .output()
+        .map(|out| parse_encoders(&String::from_utf8_lossy(&out.stdout)))
+        .unwrap_or_default()
+}
+
 /// 跑 `ffmpeg -hide_banner -version`，解析版本行与 configure 行。
 pub fn probe() -> SidecarProbe {
     let mut p = SidecarProbe::default();
@@ -67,14 +76,8 @@ pub fn probe() -> SidecarProbe {
             p.gpl_risk = text.contains("--enable-gpl") || text.contains("--enable-nonfree");
         }
         // 探测可用编码器（档位 L 据此决定 H.264 走系统硬件编码还是报错引导）。
-        if let Ok(out) = Command::new(&ffmpeg)
-            .args(["-hide_banner", "-encoders"])
-            .output()
-        {
-            let text = String::from_utf8_lossy(&out.stdout);
-            p.encoders = parse_encoders(&text);
-            p.hardware_encoder = p.encoders.iter().any(|e| e.starts_with("h264_"));
-        }
+        p.encoders = video_encoders(&ffmpeg);
+        p.hardware_encoder = p.encoders.iter().any(|e| e.starts_with("h264_"));
         // 探测可用解码器（H.264/HEVC/VP9/AV1）。
         if let Ok(out) = Command::new(&ffmpeg)
             .args(["-hide_banner", "-decoders"])

@@ -24,11 +24,12 @@ pub fn encode(img: &RasterImage, opts: &EncodeOptions) -> Result<Vec<u8>> {
 
     match opts.format {
         ImageFormat::Jpeg => encode_jpeg(img, opts),
-        ImageFormat::Png => encode_png(img),
-        ImageFormat::Webp => encode_webp(img, opts),
-        ImageFormat::Gif => encode_gif(img),
+        ImageFormat::Png => encode_rgba(img, image::ImageFormat::Png),
+        // image 0.25 只提供无损 WebP 编码。
+        ImageFormat::Webp => encode_rgba(img, image::ImageFormat::WebP),
+        ImageFormat::Gif => encode_rgba(img, image::ImageFormat::Gif),
         ImageFormat::Bmp => encode_bmp(img),
-        ImageFormat::Tiff => encode_tiff(img),
+        ImageFormat::Tiff => encode_rgba(img, image::ImageFormat::Tiff),
         ImageFormat::Qoi => encode_qoi(img),
         ImageFormat::Ico => encode_ico(img),
         ImageFormat::Avif => Err(
@@ -73,27 +74,6 @@ fn enc_err(e: impl std::fmt::Display) -> ToolError {
     ToolError::new(ErrorCode::EncodeFailed, &[("detail", &e.to_string())])
 }
 
-#[allow(dead_code)]
-fn dynamic(img: &RasterImage) -> image::DynamicImage {
-    // 全不透明的图用 RGB8 编码，JPEG 会因此少一次 alpha 通道处理
-    if img.is_opaque() {
-        let rgb: Vec<u8> = img
-            .data
-            .chunks_exact(4)
-            .flat_map(|p| [p[0], p[1], p[2]])
-            .collect();
-        image::DynamicImage::ImageRgb8(
-            image::RgbImage::from_raw(img.width, img.height, rgb)
-                .expect("尺寸与缓冲长度已由 RasterImage 保证"),
-        )
-    } else {
-        image::DynamicImage::ImageRgba8(
-            image::RgbaImage::from_raw(img.width, img.height, img.data.clone())
-                .expect("尺寸与缓冲长度已由 RasterImage 保证"),
-        )
-    }
-}
-
 fn encode_jpeg(img: &RasterImage, opts: &EncodeOptions) -> Result<Vec<u8>> {
     // JPEG 不支持 alpha，前面已校验
     let rgb: Vec<u8> = img
@@ -110,52 +90,16 @@ fn encode_jpeg(img: &RasterImage, opts: &EncodeOptions) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-fn encode_png(img: &RasterImage) -> Result<Vec<u8>> {
-    // PNG 恒为无损；good quality 只影响压缩级别
-    let mut out = Vec::new();
-    image::DynamicImage::ImageRgba8(
-        image::RgbaImage::from_raw(img.width, img.height, img.data.clone())
-            .ok_or_else(|| ToolError::internal("PNG 缓冲长度不符"))?,
+fn encode_rgba(img: &RasterImage, format: image::ImageFormat) -> Result<Vec<u8>> {
+    let rgba = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(
+        img.width,
+        img.height,
+        img.data.as_slice(),
     )
-    .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
-    .map_err(enc_err)?;
-    Ok(out)
-}
-
-fn encode_webp(img: &RasterImage, opts: &EncodeOptions) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let rgba = image::RgbaImage::from_raw(img.width, img.height, img.data.clone())
-        .ok_or_else(|| ToolError::internal("WebP 缓冲长度不符"))?;
-
-    // image 0.25 的 webp 分支只提供**无损**编码。
-    // 有损 WebP 的归属见 docs/OWNERSHIP.md §1.1：默认 Rust，基准裁决后可能改 TS(canvas)。
-    if !opts.lossless {
-        // 先按无损写出；调用方拿到的仍是有效 WebP，只是体积大于有损。
-        // 这里不静默降级成 JPEG，因为格式语义（透明、无损）会变。
-        rgba.write_to(
-            &mut std::io::Cursor::new(&mut out),
-            image::ImageFormat::WebP,
-        )
-        .map_err(enc_err)?;
-        return Ok(out);
-    }
-    rgba.write_to(
-        &mut std::io::Cursor::new(&mut out),
-        image::ImageFormat::WebP,
-    )
-    .map_err(enc_err)?;
-    Ok(out)
-}
-
-fn encode_gif(img: &RasterImage) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let rgba = image::RgbaImage::from_raw(img.width, img.height, img.data.clone())
-        .ok_or_else(|| ToolError::internal("GIF 缓冲长度不符"))?;
-    // 静态单帧 GIF
-    image::DynamicImage::ImageRgba8(rgba)
-        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Gif)
-        .map_err(enc_err)?;
-    Ok(out)
+    .ok_or_else(|| ToolError::internal(format!("{format:?} 缓冲长度不符")))?;
+    let mut out = std::io::Cursor::new(Vec::new());
+    rgba.write_to(&mut out, format).map_err(enc_err)?;
+    Ok(out.into_inner())
 }
 
 fn encode_bmp(img: &RasterImage) -> Result<Vec<u8>> {
@@ -170,19 +114,6 @@ fn encode_bmp(img: &RasterImage) -> Result<Vec<u8>> {
         .ok_or_else(|| ToolError::internal("BMP 缓冲长度不符"))?;
     image::DynamicImage::ImageRgb8(rgb_img)
         .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Bmp)
-        .map_err(enc_err)?;
-    Ok(out)
-}
-
-fn encode_tiff(img: &RasterImage) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    let rgba = image::RgbaImage::from_raw(img.width, img.height, img.data.clone())
-        .ok_or_else(|| ToolError::internal("TIFF 缓冲长度不符"))?;
-    image::DynamicImage::ImageRgba8(rgba)
-        .write_to(
-            &mut std::io::Cursor::new(&mut out),
-            image::ImageFormat::Tiff,
-        )
         .map_err(enc_err)?;
     Ok(out)
 }
@@ -349,18 +280,20 @@ mod tests {
     }
 
     #[test]
-    fn png_roundtrip_is_lossless() {
+    fn png_and_tiff_roundtrip_preserve_rgba() {
         let img = gradient(32, 32, 200);
-        let out = encode(
-            &img,
-            &EncodeOptions {
-                format: ImageFormat::Png,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let back = crate::image::decode::decode_rgba(&out).unwrap();
-        assert_eq!(back.data, img.data, "PNG 往返必须逐字节相等");
+        for format in [ImageFormat::Png, ImageFormat::Tiff] {
+            let out = encode(
+                &img,
+                &EncodeOptions {
+                    format,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let back = crate::image::decode::decode_rgba(&out).unwrap();
+            assert_eq!(back, img, "{format:?} 往返必须保留 RGBA 像素");
+        }
     }
 
     #[test]

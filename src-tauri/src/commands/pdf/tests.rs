@@ -1,4 +1,4 @@
-use super::{pdf_probe, pdf_run, PdfResult};
+use super::{pdf_probe, pdf_run, probe_with_preview, PdfResult};
 use media_core::pdf;
 use media_ports::{Limits, ToolError};
 use serde_json::{json, Value};
@@ -73,6 +73,20 @@ async fn probe_and_extract_pages_use_camel_case_contract() {
     assert_eq!(contract["outputName"], "extracted-1.pdf");
     assert_eq!(contract["outputs"][0]["bytes"], data.len());
     assert!(contract.get("text").is_none());
+}
+
+#[test]
+fn preview_response_contains_original_pdf_and_metadata() {
+    let dir = TestDir::new();
+    let pdf = std::fs::read(dir.fixture()).unwrap();
+    let response = probe_with_preview(pdf.clone()).unwrap();
+    let end = response.len() - 4;
+    let meta_len = u32::from_le_bytes(response[end..].try_into().unwrap()) as usize;
+    let start = end - meta_len;
+    assert_eq!(response[..start], pdf);
+    let meta: Value = serde_json::from_slice(&response[start..end]).unwrap();
+    assert_eq!(meta["pages"], 3);
+    assert_eq!(meta["bytes"], pdf.len());
 }
 
 #[tokio::test]

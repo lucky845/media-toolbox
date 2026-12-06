@@ -1,8 +1,40 @@
 # 基准报告
 
-> 规则：同一组样例，各跑 3 次取中位数，记录耗时与内存峰值。
-> **结果先于结论**：未测的项写 `[待测]`，不允许用「应该更快」代替数据。
-> 环境：macOS 26.x / Apple Silicon（aarch64）/ Rust 1.99.1 / Node 26.13.1 / Chromium（Playwright 1.65）。
+## v0.2.10 性能基线
+
+2026-12-06 在 Apple M1 Pro、macOS 15.8.4 arm64、Node 26.13.1、Rust 1.100.0、Chromium 159.0.8154.6 测量。每项运行 3 次，表中为中位数。核心使用已优化的 WASM，Web 使用实际生产构建。
+
+| 用例 | 测量范围 | 中位耗时 | 页面 JS 堆增长 | 页面后备存储增长 |
+|---|---|---:|---:|---:|
+| B1 · 12 MP Lanczos3 → PNG | Rust 处理调用，桌面核心 4 线程、WASM 单线程 | 166 / 469 ms | — | — |
+| 批量图片 · 8 张 2400×1600 JPEG → PNG | 点击批量处理至 8 份结果待保存 | 1,654 ms | 2.31 MiB | 5.98 MiB |
+| PDF · 30 页、120 DPI → PNG | 点击批量导出至 30 份文件完成目录写入及核验 | 861 ms | 1.48 MiB | 0.05 MiB |
+| 视频 · 12 秒 1080p30 H.264 → 540p WebM | 点击转码至下载文件可读取 | 1,275 ms | 1.39 MiB | 23.05 MiB |
+| 离线首装 | 本地回环地址，新浏览器上下文导航至缓存就绪 | 256 ms | 2.84 MiB | 0.34 MiB |
+| 离线重载 | 安装完成后断网刷新至应用就绪 | 77 ms | 2.17 MiB | 0.33 MiB |
+
+B1 三次均逐字节一致。视频探测中位数为 33 ms，三次都用文件分片读取，最大单片为 512 KiB。PDF 用源站私有文件系统（OPFS）提供目录句柄，走产品的实际目录写入代码。样例使用生成的纯色 PDF 页面，实际文档的位图密度与渲染耗时会有差异。
+
+内存数值是 Chromium CDP 从开始到结束每约 50 ms 采样得到的最大增量，再取三次的中位数。JS 堆和后备存储分别报告，采样范围为页面目标，无法据此推算 Worker、WASM、编解码器、GPU 或整机的峰值内存。离线首装使用本机回环网络。比较性能时需固定硬件、工具链、输入和产品参数。CI 校验输出，耗时用于记录基线。
+
+复现需要 FFmpeg（含 `libx264`）、已安装的 Playwright Chromium，以及与 `Cargo.lock` 匹配的 `wasm-bindgen` CLI。
+
+```bash
+npm ci
+cargo build --release -p media-native --example conformance
+node scripts/build/build-wasm.mjs --all --opt --require-opt
+node scripts/build/copy-wasm.mjs
+npm run build
+npx playwright install chromium
+npm run bench:core
+npm run bench:web
+```
+
+报告默认写入 [核心样本 JSON](benchmark-results.json) 与 [Web 样本 JSON](web-benchmark-results.json)。可分别设置 `MT_CORE_BENCHMARK_OUTPUT` 与 `MT_WEB_BENCHMARK_OUTPUT` 指定另一个输出文件。
+
+## 历史记录
+
+下文保留早期架构实验与初始测量，用于解释相关实现决策。
 
 ---
 
@@ -69,12 +101,12 @@ Rust 标准库不承诺跨平台浮点函数结果一致。
 
 **已测（native vs wasm 同一份 Rust，2026-11-26）**。`scripts/verify/benchmark.mjs` 生成 12 MP
 `testsrc2` 图（4000×3000，PNG 输入），同一组参数缩放到 1600×1200 / lanczos3 / PNG 输出，
-native 与 wasm 各跑 3 次取中位数。原始数据在 `docs/benchmark-results.json`。
+native 与 wasm 各跑 3 次取中位数。当前版本的完整样本见上方性能基线。
 
 | 目标 | 中位数 | 3 次样本 | 输出 | blake3 一致 |
 |---|---|---|---|---|
-| native（4 线程 Rust） | **约 220 ms** | 见 JSON | 输出字节 | ✓ |
-| wasm（Node V8 单线程） | **约 410 ms** | 见 JSON | 与 native 逐字节相同 | ✓ |
+| native（4 线程 Rust） | **约 220 ms** | 历史测量 | 输出字节 | ✓ |
+| wasm（Node V8 单线程） | **约 410 ms** | 历史测量 | 与 native 逐字节相同 | ✓ |
 
 **ratio = wasm/native ≈ 1.86–1.87×**（两次独立运行 221/411 与 219/409 ms，中位数有
 ±2 ms 抖动，属正常；结论不受影响）。与早期小图体感「4×」不同：12 MP 下并行收益被固定
@@ -101,8 +133,7 @@ native 与 wasm 各跑 3 次取中位数。原始数据在 `docs/benchmark-resul
 
 - 测量前置：先实现 Rust 有损 WebP 编码（或引入宽松许可的编码器），否则对比无意义。
 - 若将来接入，按原计划测：2000×1500 照片 / q=75 / 耗时·输出字节·SSIM。
-- **当前实际行为**：Web 有损 WebP 由浏览器 `canvas.toBlob('image/webp', q)` 完成（原生能力），
-  桌面端无损 WebP 走 Rust；两端能力差异已由 `capabilities().image.formats` 表达，不隐藏。
+- **当前实际行为**：普通图片的 WebP 导出在两端都使用 Rust 无损编码。PDF 页面渲染可由浏览器画布编码 WebP。
 
 ## B3. PNG 无损优化：wasm+oxipng vs native+oxipng
 
@@ -114,7 +145,7 @@ native 与 wasm 各跑 3 次取中位数。原始数据在 `docs/benchmark-resul
 
 ## B4. AVIF 编码体积与速度
 
-**[无法测 —— ravif 尚未接入]**（Web `capabilities().image.avif === false`，桌面端 `avif === true`）。
+**[待测]** 当前 Web 与桌面均未启用 AVIF 编码。
 
 AVIF 编码器不存在于 wasm 包中，无对象可测。Web 默认关闭 `avif` 的决定基于
 **「未实现 + 体积预算」**而非速度对比：接入预计 +1.5–2 MB brotli（wasm 从 309 KB → ~2 MB），
@@ -141,17 +172,14 @@ AVIF 编码器不存在于 wasm 包中，无对象可测。Web 默认关闭 `avi
 - 已验证：`tests/e2e/video.mjs` 在真实 Chromium 里把 sample.mp4（H.264 + AAC）经
   WebCodecs 转码为 MP4 并下载，0 错误。证明 `docs/ARCHITECTURE.md` D6 的默认路线
   （WebCodecs 优先、mp4box 解封装、mp4-muxer/webm-muxer 封装）可行。
-- 未测：60s 1080p → 720p 的耗时/质量/峰值内存三方对比（WebCodecs / ffmpeg.wasm / 桌面 FFmpeg）。
-  缺少 60s 1080p fixture，且 ffmpeg.wasm 是「用户点击才加载」的可选降级，默认不分发。
-- **裁决维持**：Web 默认 WebCodecs（无 GPL 义务、原生性能）；桌面用 FFmpeg sidecar。
-  没有数据支持把可选 ffmpeg.wasm 提为默认，故不切换。
-- 补测前置：生成 60s 1080p fixture + 临时安装 ffmpeg.wasm 包（GPL 声明常驻）。
+- 目前有 12 秒 1080p → 540p 的 WebCodecs 基线。更长视频、全浏览器内存和桌面 FFmpeg 的同场对比待测。
+- Web 使用 WebCodecs，桌面使用 FFmpeg sidecar。`ffmpeg.wasm` 尚未接入，因此无该路径的对比数据。
 
 ---
 
-## 已测：构建体积（每次构建自动更新）
+## 历史构建体积实验
 
-由 `scripts/build/build-wasm.mjs` 写入 [`docs/wasm-size.json`](wasm-size.json)：
+以下是早期只构建图片包时的记录。当前 WASM 实测见 [`wasm-size.json`](wasm-size.json)，当前整站体积见 [体积预算](BUDGET.md)。
 
 | 包 | 原始 | gzip | brotli |
 |---|---|---|---|

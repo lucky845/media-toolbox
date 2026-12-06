@@ -20,6 +20,10 @@ const ALLOWED = new Map([
   ['www.w3.org', 'SVG/XML 命名空间（字符串常量，不是网络请求）'],
   ['schema.tauri.app', '仅出现在 Tauri 配置里，不进 dist'],
 ]);
+const DOCX_WORKER_CONSTANTS = new Set([
+  'schemas.openxmlformats.org', 'schemas.microsoft.com', 'schemas.zwobble.org', 'purl.oclc.org',
+  'feross.org', 'stuartk.com', 'raw.github.com', 'stuk.github.io',
+]);
 
 /**
  * 需要**额外审计**的模式：真正会发起网络请求的写法。
@@ -69,17 +73,17 @@ try {
     // 2) 所有出现的域名：白名单外一律报出，由人判断是「字符串」还是「请求」。
     //    例外：第三方 vendored 代码里的域名常量不是资源请求，逐条说明：
     //      - pdf.js 的 Apache LICENSE 注释（www.apache.org）与 URL 解析占位（example.com / foo.bar）；
-    //      - mammoth 的 OOXML 命名空间 URI（schemas.*）与 jszip 报错文档链接（stuk.github.io）；
+    //      - DOCX Worker 内 Mammoth 的 OOXML 命名空间与依赖的许可证和报错链接；
     //      - rolldown runtime 的打包报错文档链接（rolldown.rs）。
     //    真正会发起请求的写法仍由上面第 1 段 REQUEST_PATTERNS 全量审计，不在此豁免。
     const vendoredStringConstants =
       file.includes('/pdfjs/') ||
-      file.includes('/assets/mammoth.browser-') ||
       file.includes('/assets/rolldown-runtime-');
     if (!vendoredStringConstants) {
       for (const m of text.matchAll(URL_RE)) {
         const host = m[1].toLowerCase();
         if (ALLOWED.has(host)) continue;
+        if (file.includes('/assets/docx.worker-') && DOCX_WORKER_CONSTANTS.has(host)) continue;
         console.error(`✗ ${file.replace(repo + '/', '')}: 出现未授权域名 ${host}`);
         console.error(`    …${text.slice(Math.max(0, m.index - 60), m.index + 80).replace(/\n/g, ' ')}…`);
         violations++;

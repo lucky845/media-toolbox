@@ -23,14 +23,14 @@ export function TaskCenterPage({ section }: { section: TaskRoute['section'] }) {
 }
 
 function TaskQueue() {
-  const items = useQueue((state) => state.items);
+  const hasItems = useQueue((state) => state.items.length > 0);
+  const hasActive = useQueue((state) => state.items.some(isActive));
   const paused = useQueue((state) => state.paused);
   const setPaused = useQueue((state) => state.setPaused);
-  const clearFinished = useQueue((state) => state.clearFinished);
 
   return (
     <div className="activity-queue">
-      {items.every((item) => !isActive(item)) && (
+      {!hasActive && (
         <div className="activity-section row">
           <p>{paused ? '队列已暂停。' : '新任务会自动开始。'}</p>
           <button type="button" className="ghost" onClick={() => setPaused(!paused)}>
@@ -38,14 +38,8 @@ function TaskQueue() {
           </button>
         </div>
       )}
-      <QueuePanel
-        active={items.filter(isActive)}
-        finished={items.filter((item) => !isActive(item))}
-        paused={paused}
-        onPause={() => setPaused(!paused)}
-        onClear={() => clearFinished()}
-      />
-      {items.length === 0 && (
+      <QueuePanel />
+      {!hasItems && (
         <div className="activity-section activity-empty">
           <h2>队列中暂无任务</h2>
           <p className="hint">从工具栏目选择一项工具并开始处理，任务会显示在这里。</p>

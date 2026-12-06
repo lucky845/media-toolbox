@@ -13,6 +13,7 @@ export function Layout({ route, children }: { route: Route; children: React.Reac
     ?? (route.group === 'tasks' ? '任务中心' : route.group === 'settings' ? '设置' : '能力与限制');
   const [expanded, setExpanded] = useState<Partial<Record<ToolRoute['group'], boolean>>>({});
   const [mobileGroup, setMobileGroup] = useState<ToolRoute['group'] | null>(group?.id ?? null);
+  const [updateReady, setUpdateReady] = useState(false);
   useEffect(() => {
     if (!toolGroupId) {
       setMobileGroup(null);
@@ -37,6 +38,8 @@ export function Layout({ route, children }: { route: Route; children: React.Reac
     const sw = navigator.serviceWorker;
     let stopped = false;
     let watched: ServiceWorker | null = null;
+    let registration: ServiceWorkerRegistration | undefined;
+    let installing: ServiceWorker | null = null;
     const onStateChange = () => {
       if (!stopped && watched?.state === 'activated') void load();
     };
@@ -46,17 +49,33 @@ export function Layout({ route, children }: { route: Route; children: React.Reac
       watched?.addEventListener('statechange', onStateChange);
       onStateChange();
     };
-    const onControllerChange = () => observe(sw.controller);
+    const onUpdateState = () => setUpdateReady(Boolean(sw.controller && registration?.waiting));
+    const onUpdateFound = () => {
+      installing?.removeEventListener('statechange', onUpdateState);
+      installing = registration?.installing ?? null;
+      installing?.addEventListener('statechange', onUpdateState);
+      onUpdateState();
+    };
+    const onControllerChange = () => {
+      observe(sw.controller);
+      onUpdateState();
+    };
     sw.addEventListener('controllerchange', onControllerChange);
     onControllerChange();
     // ready also covers active registrations that have not claimed this page.
     void sw.ready.then((reg) => {
-      if (!stopped && !sw.controller) observe(reg.active);
+      if (stopped) return;
+      if (!sw.controller) observe(reg.active);
+      registration = reg;
+      registration.addEventListener('updatefound', onUpdateFound);
+      onUpdateFound();
     });
     return () => {
       stopped = true;
       sw.removeEventListener('controllerchange', onControllerChange);
       watched?.removeEventListener('statechange', onStateChange);
+      registration?.removeEventListener('updatefound', onUpdateFound);
+      installing?.removeEventListener('statechange', onUpdateState);
     };
   }, [load]);
 
@@ -157,6 +176,9 @@ export function Layout({ route, children }: { route: Route; children: React.Reac
           <div className="workspace-content">
             {group && <p className="workspace-category">{group.label}</p>}
             <h1 id="workspace-title">{workspaceTitle}</h1>
+            {updateReady && (
+              <p className="notice info" role="status">新版已下载。保存结果后，关闭所有工具箱标签页再重新打开即可更新。</p>
+            )}
             {status === 'failed' && (
               <div className="notice danger capability-error">
                 <span aria-hidden="true">✕</span>

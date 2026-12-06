@@ -729,6 +729,44 @@ export function process_image_with_meta(input, params_json, encode_json, on_prog
 }
 
 /**
+ * 一次编码后返回 `[Uint8Array, metadataJson]`，供 Worker 直接转移成品。
+ * @param {Uint8Array | number[]} input
+ * @param {string} params_json
+ * @param {string} encode_json
+ * @param {Function | null} [on_progress]
+ * @returns {Array<any>}
+ */
+export function process_image_with_output(input, params_json, encode_json, on_progress) {
+    try {
+        const retptr = wasm.__wbindgen_add_to_stack_pointer(-16) >>> 0;
+        let ptr0, len0, ptr1, len1, ptr2, len2;
+        try {
+            ptr0 = passArray8ToWasm0(input, wasm.__wbindgen_export5);
+            len0 = WASM_VECTOR_LEN;
+            ptr1 = passStringToWasm0(params_json, wasm.__wbindgen_export5, wasm.__wbindgen_export6);
+            len1 = WASM_VECTOR_LEN;
+            ptr2 = passStringToWasm0(encode_json, wasm.__wbindgen_export5, wasm.__wbindgen_export6);
+            len2 = WASM_VECTOR_LEN;
+        } catch (e) {
+            if (ptr2) { wasm.__wbindgen_export3(ptr2, len2 * 1, 1); }
+            if (ptr1) { wasm.__wbindgen_export3(ptr1, len1 * 1, 1); }
+            if (ptr0) { wasm.__wbindgen_export3(ptr0, len0 * 1, 1); }
+            throw e;
+        }
+        wasm.process_image_with_output(retptr, ptr0, len0, ptr1, len1, ptr2, len2, isLikeNone(on_progress) ? 0 : addToExternrefTable0(on_progress));
+        var r0 = getDataViewMemory0().getInt32(retptr + 4 * 0, true);
+        var r1 = getDataViewMemory0().getInt32(retptr + 4 * 1, true);
+        var r2 = getDataViewMemory0().getInt32(retptr + 4 * 2, true);
+        if (r2) {
+            throw takeFromExternrefTable0(r1);
+        }
+        return takeFromExternrefTable0(r0);
+    } finally {
+        wasm.__wbindgen_add_to_stack_pointer(16);
+    }
+}
+
+/**
  * 两阶段处理的第 2 阶段：把上一步的中间图重编码为目标格式。
  * @param {Uint8Array | number[]} intermediate
  * @param {string} encode_json
@@ -997,8 +1035,16 @@ function __wbg_get_imports() {
             const ret = new Array();
             return ret;
         },
+        __wbg_new_from_slice_b8daf545a41c6aa0: function(arg0, arg1) {
+            const ret = new Uint8Array(getArrayU8FromWasm0(arg0, arg1));
+            return ret;
+        },
         __wbg_now_463ac581d2fc7ea3: function() {
             const ret = Date.now();
+            return ret;
+        },
+        __wbg_of_e7ea0fcd535c1444: function(arg0, arg1) {
+            const ret = Array.of(arg0, arg1);
             return ret;
         },
         __wbg_prototypesetcall_13162965d1fe7aa3: function(arg0, arg1, arg2) {

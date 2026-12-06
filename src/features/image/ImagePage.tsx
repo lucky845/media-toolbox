@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { DropZone } from '@/components/DropZone';
 import { ErrorBanner } from '@/components/ErrorBanner';
 import { DesktopCta, LimitNotice } from '@/components/LimitNotice';
@@ -7,6 +7,7 @@ import { formatBytes } from '@/shared/errors';
 import type {
   EncodeOptions,
   ImageMeta,
+  ImageProbeResult,
   InputRef,
   ToolError,
 } from '@/backend/types';
@@ -15,6 +16,7 @@ import { useQueue } from '@/state/queue';
 import { useSettings } from '@/state/settings';
 import { QueuePanel } from '@/components/tasks/QueuePanel';
 import { PreviewCompare } from './PreviewCompare';
+import { probeIndividually } from './preflight';
 import {
   buildParams,
   canvasError,
@@ -29,7 +31,6 @@ import {
 } from './form';
 
 const ACCEPT = '.jpg,.jpeg,.png,.webp,.gif,.bmp,.tif,.tiff,.qoi,.ico';
-
 export function ImagePage({ section }: { section?: string }) {
   const current = normalizeImageSection(section);
   const showTransform = current === 'all' || current === 'transform';
@@ -50,10 +51,10 @@ export function ImagePage({ section }: { section?: string }) {
 
   const [selected, setSelected] = useState<InputRef | null>(null);
   const [batch, setBatch] = useState<InputRef[]>([]);
-  const [batchIcoErrors, setBatchIcoErrors] = useState<string[]>([]);
+  const [batchValidation, setBatchValidation] = useState<{ key: symbol; errors: string[] } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const submittingRef = useRef(false);
-  const probeGeneration = useRef(0);
+  const selectionProbe = useRef<AbortController | null>(null);
   const [meta, setMeta] = useState<ImageMeta | null>(null);
   const [probeError, setProbeError] = useState<ToolError | null>(null);
   const [limitBlocked, setLimitBlocked] = useState<string | null>(null);
@@ -64,11 +65,10 @@ export function ImagePage({ section }: { section?: string }) {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [resultUrl, setResultUrl] = useState<string | null>(null);
 
-  // 单值选择器（避免 store 整体变化触发无限重渲染）
-  const items = useQueue((s) => s.items);
   const enqueue = useQueue((s) => s.enqueue);
-  const paused = useQueue((s) => s.paused);
   const invalidCanvas = showFill ? canvasError(form, limits?.maxPixels) : null;
+
+  useEffect(() => () => selectionProbe.current?.abort(), []);
 
   // 设置里的滤波变化时同步到表单
   useEffect(() => {
@@ -99,15 +99,18 @@ export function ImagePage({ section }: { section?: string }) {
 
   const probe = useCallback(
     async (ref: InputRef) => {
-      const generation = ++probeGeneration.current;
+      selectionProbe.current?.abort();
+      const request = new AbortController();
+      selectionProbe.current = request;
+      const { signal } = request;
       setProbeError(null);
       setLimitBlocked(null);
       setMeta(null);
       try {
         const backend = await getBackend();
-        if (!backend.probe) return;
-        const m = (await backend.probe(ref)) as ImageMeta;
-        if (generation !== probeGeneration.current) return;
+        if (signal.aborted || !backend.probe) return;
+        const m = (await backend.probe(ref, signal)) as ImageMeta;
+        if (signal.aborted) return;
         setMeta(m);
         if (limits) {
           if (m.width * m.height > limits.maxPixels) {
@@ -121,7 +124,9 @@ export function ImagePage({ section }: { section?: string }) {
           }
         }
       } catch (e) {
-        if (generation === probeGeneration.current) setProbeError(e as ToolError);
+        if (!signal.aborted) setProbeError(e as ToolError);
+      } finally {
+        if (selectionProbe.current === request) selectionProbe.current = null;
       }
     },
     [limits],
@@ -159,7 +164,10 @@ export function ImagePage({ section }: { section?: string }) {
 
   const params = buildParams(form, meta, current);
   const icoError = icoSizeError(meta, params, encode.format);
-  useEffect(() => setBatchIcoErrors([]), [batch, form, current, encode.format]);
+  // Late preflight results belong to the file selection and settings at submission time.
+  const batchValidationKey = useMemo(() => Symbol(), [batch, form, current, encode.format]);
+  const validationMatches = batchValidation?.key === batchValidationKey;
+  const batchIcoErrors = validationMatches ? batchValidation.errors : [];
 
   const exceedsBatchLimit = !!limits && limits.maxBatch > 0 && batch.length > limits.maxBatch;
   const canSubmit = status === 'ready' && availableFormats.length > 0 && !invalidCanvas && !exceedsBatchLimit;
@@ -168,28 +176,49 @@ export function ImagePage({ section }: { section?: string }) {
     if (!canSubmit || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
-    setBatchIcoErrors([]);
+    setBatchValidation(null);
     try {
-      const needsDimensions = encode.format === 'ico' || (showTransform && (form.cropEnabled || form.scalePercent !== 100));
-      const backend = needsDimensions ? await getBackend() : undefined;
-      const prepared = [];
+      const needsTransformDimensions = showTransform && (form.cropEnabled || form.scalePercent !== 100);
+      const needsProbe = needsTransformDimensions || (encode.format === 'ico' && !params.canvas);
+      const backend = needsProbe ? await getBackend() : undefined;
       const errors: string[] = [];
-      for (const ref of batch) {
-        let refMeta = ref === selected ? meta : null;
-        if (!refMeta && backend?.probe) {
+      let metas = batch.map((ref) => ref === selected ? meta : null);
+      if (needsProbe && backend?.probe) {
+        const missing = batch.flatMap((ref, index) => ref === selected ? [] : [{ ref, index }]);
+        if (missing.length > 0) {
+          const refs = missing.map(({ ref }) => ref);
+          let results: ImageProbeResult[];
           try {
-            refMeta = (await backend.probe(ref)) as ImageMeta;
+            results = backend.probeBatch
+              ? await backend.probeBatch(refs)
+              : await probeIndividually(backend.probe.bind(backend), refs);
           } catch {
-            // The queue records this file’s processing error independently.
+            errors.push('批量预检失败，未能提交任何图片。请重试。');
+            setBatchValidation({ key: batchValidationKey, errors });
+            return;
           }
+          metas = metas.slice();
+          results.forEach((result, position) => {
+            metas[missing[position]!.index] = result.meta ?? null;
+          });
+        }
+      }
+
+      const prepared: Array<{ ref: InputRef; params: ReturnType<typeof buildParams> }> = [];
+      for (const [index, ref] of batch.entries()) {
+        const refMeta = metas[index] ?? null;
+        const needsSourceDimensions = needsTransformDimensions || (encode.format === 'ico' && !params.canvas);
+        if (!refMeta && needsSourceDimensions) {
+          errors.push(`${ref.name}：无法读取图片尺寸，已跳过。`);
+          continue;
         }
         const refParams = buildParams(form, refMeta, current);
         const error = icoSizeError(refMeta, refParams, encode.format);
         if (error) errors.push(`${ref.name}：${error}`);
         else prepared.push({ ref, params: refParams });
       }
-      setBatchIcoErrors(errors);
-      for (const { ref, params } of prepared) enqueue(ref, params, encode);
+      if (errors.length > 0) setBatchValidation({ key: batchValidationKey, errors });
+      for (const { ref, params } of prepared) enqueue(ref, params, encode, ref === selected);
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
@@ -197,29 +226,22 @@ export function ImagePage({ section }: { section?: string }) {
   }
 
   function runSingle() {
-    if (!selected || !meta || limitBlocked || icoError || !canSubmit) return;
+    if (!selected || !meta || limitBlocked || icoError || !canSubmit || submittingRef.current) return;
     enqueue(selected, buildParams(form, meta, current), encode);
   }
 
-  const latest = [...items].reverse().find((i) => i.status === 'succeeded' && i.task.kind === 'image.process' && i.task.input === selected)?.result;
+  const preview = useQueue((state) => state.imagePreview?.input === selected ? state.imagePreview.blob : undefined);
   useEffect(() => {
     setResultUrl(null);
-    if (latest?.bytes.length && latest.meta.outFormat !== 'qoi' && latest.meta.outFormat !== 'tiff') {
-      const blob = new Blob([latest.bytes.slice().buffer as ArrayBuffer], {
-        type: latest.meta.outFormat === 'ico' ? 'image/x-icon' : `image/${latest.meta.outFormat}`,
-      });
-      const url = URL.createObjectURL(blob);
+    if (preview) {
+      const url = URL.createObjectURL(preview);
       setResultUrl(url);
       return () => URL.revokeObjectURL(url);
     }
-  }, [latest]);
+  }, [preview]);
 
   const batchBytes = batch.reduce((sum, ref) => sum + ref.size, 0);
   const batchBytesKnown = batch.every((ref) => ref.size > 0);
-  const active = items.filter((i) => i.task.kind === 'image.process' && (i.status === 'running' || i.status === 'queued'));
-  const finished = items.filter(
-    (i) => i.task.kind === 'image.process' && (i.status === 'succeeded' || i.status === 'failed' || i.status === 'cancelled'),
-  );
 
   return (
     <div className="col" style={{ gap: 16 }}>
@@ -619,6 +641,12 @@ export function ImagePage({ section }: { section?: string }) {
               )}
             </div>
           )}
+          {encode.format !== 'ico' && showTransform && validationMatches && batchIcoErrors.length > 0 && (
+            <div className="notice danger">
+              <p>以下 {batchIcoErrors.length} 张图片未提交：</p>
+              <ul>{batchIcoErrors.map((message, index) => <li key={index}>{message}</li>)}</ul>
+            </div>
+          )}
           {needsBackgroundNotice(meta, encode, params.canvas) && (
             <div style={{ marginTop: 12 }}>
               <LimitNotice kind="fidelity" title="透明图将转为不透明">
@@ -668,16 +696,7 @@ export function ImagePage({ section }: { section?: string }) {
         </div>
       </form>
 
-      <QueuePanel
-        active={active}
-        finished={finished}
-        paused={paused}
-        onPause={() => {
-          const q = useQueue.getState();
-          q.setPaused(!q.paused);
-        }}
-        onClear={() => useQueue.getState().clearFinished('image.process')}
-      />
+      <QueuePanel kind="image.process" />
     </div>
   );
 }

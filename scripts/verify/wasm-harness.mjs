@@ -16,6 +16,7 @@
 // 但「浏览器里 Uint8Array 的拷贝时机」可能不同；所以这里验证的是**算法字节一致**，
 // 不验证「浏览器调用路径」——后者由 Phase 2 的端到端测试覆盖。
 
+import assert from 'node:assert/strict';
 import { readFile, writeFile } from 'node:fs/promises';
 import { pathToFileURL } from 'node:url';
 import { resolve, dirname, basename, extname } from 'node:path';
@@ -65,7 +66,7 @@ try {
   }
 }
 
-mod.initSync(module);
+mod.initSync({ module });
 
 // ---- 运行用例 ----
 const input = new Uint8Array(await readFile(inputPath));
@@ -73,14 +74,13 @@ const paramsJson = paramsPath ? await readFile(paramsPath, 'utf8') : '{}';
 const encodeJson = encodePath ? await readFile(encodePath, 'utf8') : '{"format":"jpeg","quality":80}';
 
 const t0 = performance.now();
-const out = mod.process_image(input, paramsJson, encodeJson, undefined);
+const [bytes, metaJson] = mod.process_image_with_output(input, paramsJson, encodeJson, undefined);
 const elapsed = performance.now() - t0;
 
-const bytes = new Uint8Array(out);
+const meta = JSON.parse(metaJson);
+assert.equal(meta.outputBytes, bytes.length);
+assert.equal(meta.outputHash, mod.hash_bytes(bytes));
 if (outPath) await writeFile(outPath, bytes);
-
-const meta = JSON.parse(mod.process_image_with_meta(input, paramsJson, encodeJson, undefined));
-const hash = mod.hash_bytes(bytes);
 
 console.log(
   JSON.stringify({
@@ -90,7 +90,7 @@ console.log(
     outputBytes: bytes.length,
     width: meta.outWidth,
     height: meta.outHeight,
-    hash,
+    hash: meta.outputHash,
     elapsedMs: Math.round(elapsed),
   }),
 );

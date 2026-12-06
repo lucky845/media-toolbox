@@ -1,7 +1,7 @@
 // 验证离线能力（规格 §18）：
 // 1. 首次在线访问 → SW 激活并缓存外壳；
 // 2. 切 offline → 刷新页面仍能打开（外壳来自 SW 缓存）；
-// 3. 进入图片页 → 处理图片仍可用（wasm 在运行时被缓存）；
+// 3. 进入图片页 → 首次处理图片仍可用（wasm 由 SW 安装阶段预缓存）；
 // 4. SW 不得缓存任何 ffmpeg 资源（GPL 可选分包不能变成默认分发）。
 
 import { chromium } from 'playwright';
@@ -41,12 +41,6 @@ await page.waitForFunction(
   () => navigator.serviceWorker.controller !== null,
   { timeout: 15_000 },
 );
-// 等 wasm 被 SW 缓存（跑一次图片处理）
-await page.locator('input[type="file"]').setInputFiles('tests/fixtures/gradient.png');
-await page.waitForSelector('dl.source-details', { timeout: 20_000 });
-await page.getByRole('button', { name: '开始处理' }).click();
-await page.waitForSelector('.task.succeeded', { timeout: 40_000 });
-
 // 检查缓存里没有 ffmpeg
 const cacheUrls = await page.evaluate(async () => {
   const keys = await caches.keys();
@@ -72,6 +66,8 @@ await page.locator('input[type="file"]').setInputFiles('tests/fixtures/solid.png
 await page.waitForSelector('dl.source-details', { timeout: 15_000 });
 await page.getByRole('button', { name: '开始处理' }).click();
 await page.waitForSelector('.task.succeeded', { timeout: 40_000 });
+await page.getByRole('img', { name: '处理结果预览' }).waitFor();
+await page.waitForFunction(() => document.querySelector('img[alt="处理结果预览"]')?.naturalWidth > 0);
 const offlineTask = (await page.locator('.task.succeeded').first().innerText()).replace(/\n+/g, ' | ');
 
 const result = {

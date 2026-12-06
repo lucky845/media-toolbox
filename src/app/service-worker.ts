@@ -3,17 +3,18 @@
 // Service Worker：应用外壳 + 按功能分包缓存（规格 §18）。
 //
 // 设计要点：
-// 1. **只缓存本站资源**。install/activate 里不预取 wasm —— 新访客不该为没用的功能付费。
-// 2. wasm 与 JS chunk 内容寻址（文件名带 hash）→ cache-first；
-//    index.html network-first（拿 304 即 0 字节）。
+// 1. 只缓存本站资源。install 时预缓存版本化 wasm，以支持首次断网后使用各功能。
+// 2. 已控制的页面使用同一版本的入口和静态资源。
 // 3. **绝不缓存 URL 含 ffmpeg 的资源** —— 那是用户点击才下载的 GPL 可选分包，
 //    缓存它会让它变成「默认分发」，违背许可与流量预算。
-// 4. 版本化 CACHE_VERSION：改一次，旧缓存全清。
+// 4. 新 Worker 等旧页面关闭后激活，再清理旧缓存。
 // 5. GitHub Pages 全站 cache-control: max-age=600 —— 回头客零流量只能靠这里。
 
-// 由 scripts/build/build-sw.mjs 在构建时注入：dist/assets 下全部 JS/CSS（含 worker chunk）。
-// 这些文件不在 index.html 的 <script> 标签里，解析 HTML 拿不到，必须显式预缓存。
-declare const self: ServiceWorkerGlobalScope & { __MT_EXTRA_ASSETS__?: string[]; __MT_CACHE_VERSION__?: string };
+// 由 scripts/build/build-sw.mjs 注入 JS/CSS、版本化 wasm 和 PDF.js 的预缓存清单。
+declare const self: ServiceWorkerGlobalScope & {
+  __MT_ASSETS__: Record<string, string>;
+  __MT_CACHE_VERSION__?: string;
+};
 
 const CACHE_VERSION = self.__MT_CACHE_VERSION__ ?? 'dev';
 const SHELL_CACHE = `mt-shell-${CACHE_VERSION}`;
@@ -21,68 +22,57 @@ const RUNTIME_CACHE = `mt-runtime-${CACHE_VERSION}`;
 
 const sw = self as unknown as ServiceWorkerGlobalScope;
 // 自定义域 → '/'；项目页 → '/<repo>/'
-const BASE = sw.registration.scope;
+const BASE = new URL(sw.registration.scope);
+const SHELL_ENTRY = new URL('index.html', BASE);
 
-/** 始终走网络的应用外壳入口 */
-const SHELL_ENTRY = new URL('index.html', BASE).href;
-
-/** 是否是要缓存的同源资源 */
-function isSameOrigin(url: string): boolean {
-  return url.startsWith(self.location.origin) || url.startsWith(BASE);
+function isCacheable(url: URL): boolean {
+  return url.origin === BASE.origin && url.pathname.startsWith(BASE.pathname) &&
+    !/ffmpeg/i.test(url.href) && !url.pathname.includes('/api/');
 }
 
-/** 禁止缓存的路径（GPL 可选分包等） */
-function mustNotCache(url: string): boolean {
-  return /ffmpeg/i.test(url) || url.includes('/api/');
+async function matches(response: Response, expected: string): Promise<boolean> {
+  if (!response.ok || response.status !== 200 || response.type === 'opaque') return false;
+  const digest = await crypto.subtle.digest('SHA-256', await response.clone().arrayBuffer());
+  const hash = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+  return hash === expected;
 }
 
-
-
+async function precache(): Promise<void> {
+  const entries = Object.entries(self.__MT_ASSETS__);
+  const previous = (await caches.keys()).filter((key) => key.startsWith('mt-shell-') && key !== SHELL_CACHE).reverse();
+  const cache = await caches.open(SHELL_CACHE);
+  async function store(path: string, hash: string): Promise<void> {
+    const url = new URL(path, BASE);
+    if (!isCacheable(url)) return;
+    for (const cacheName of previous) {
+      const cached = await caches.match(url.href, { cacheName });
+      if (cached && await matches(cached, hash)) {
+        await cache.put(url.href, cached);
+        return;
+      }
+    }
+    const response = await fetch(url, { cache: 'reload' });
+    if (!await matches(response, hash)) throw new Error(`离线资源与当前版本不一致：${path}（HTTP ${response.status}）`);
+    await cache.put(url.href, response);
+  }
+  const [shell, ...assets] = entries;
+  if (!shell || shell[0] !== 'index.html') throw new Error('离线资源清单缺少应用入口');
+  await store(...shell);
+  for (let offset = 0; offset < assets.length; offset += 4) {
+    const batch = await Promise.allSettled(assets.slice(offset, offset + 4).map(([path, hash]) => store(path, hash)));
+    const failed = batch.find((entry) => entry.status === 'rejected');
+    if (failed) throw failed.reason;
+  }
+}
 sw.addEventListener('install', (event) => {
   event.waitUntil(
     (async () => {
-      const cache = await caches.open(SHELL_CACHE);
-
-      // 关键坑：SW 是在 window.load 之后才注册的，首屏 JS/CSS 在注册之前就加载完了，
-      // fetch 事件不会「重放」那些请求 —— 如果只靠 fetch 事件缓存，离线刷新会白屏
-      // （实测：缓存里只有 index.html + wasm，没有 JS chunk）。
-      //
-      // 所以 install 时要主动预缓存整个应用外壳：
-      //   1. 抓 index.html，解析出它引用的 script/style；
-      //   2. 连同入口一起 addAll；
-      //   3. wasm 不在这里预取（新访客不该为没用的功能付费；进入图片页时由 fetch 缓存）。
       try {
-        const res = await fetch(SHELL_ENTRY, { cache: 'reload' });
-        if (res.ok) {
-          const html = await res.text();
-          const urls = new Set<string>([SHELL_ENTRY]);
-
-          // 匹配 Vite 产出的 <script src="..."> 与 <link rel=... href="...">
-          // 只取同源、非 ffmpeg 的资源
-          for (const m of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
-            const u = new URL(m[1]!, SHELL_ENTRY).href;
-            if (isSameOrigin(u) && !mustNotCache(u)) urls.add(u);
-          }
-          // 构建期注入的 assets（含 worker chunk）
-          for (const rel of self.__MT_EXTRA_ASSETS__ ?? []) {
-            const u = new URL(rel, BASE).href;
-            if (isSameOrigin(u) && !mustNotCache(u)) urls.add(u);
-          }
-
-          // Promise.allSettled：某个 chunk 404 不让整个 install 失败
-          await Promise.allSettled(
-            [...urls].map((u) => cache.add(new Request(u, { cache: 'reload' }))),
-          );
-          // index.html 可能已被 addAll 之外的方式改动，确保缓存的是最新版
-          await cache.put(SHELL_ENTRY, new Response(html, {
-            headers: { 'content-type': 'text/html; charset=utf-8' },
-          }));
-        }
-      } catch {
-        // 完全拿不到入口也不能让 install 失败；下次访问 network-first 会补
+        await precache();
+      } catch (error) {
+        await caches.delete(SHELL_CACHE);
+        throw error;
       }
-
-      await sw.skipWaiting();
     })(),
   );
 });
@@ -105,27 +95,13 @@ sw.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
 
-  if (!isSameOrigin(req.url) || mustNotCache(req.url)) return;
+  const url = new URL(req.url);
+  if (!isCacheable(url)) return;
 
-  // 导航请求（含 hash 路由的页面刷新）：network-first，拿到 304 即 0 字节
   if (req.mode === 'navigate') {
+    if (url.pathname !== BASE.pathname && url.pathname !== SHELL_ENTRY.pathname) return;
     event.respondWith(
-      (async () => {
-        try {
-          const network = await fetch(req);
-          if (network.ok) {
-            const cache = await caches.open(SHELL_CACHE);
-            await cache.put(SHELL_ENTRY, network.clone());
-          }
-          return network;
-        } catch {
-          return (
-            (await caches.match(SHELL_ENTRY, { cacheName: SHELL_CACHE })) ??
-            (await caches.match(req, { cacheName: SHELL_CACHE })) ??
-            Response.error()
-          );
-        }
-      })(),
+      caches.match(SHELL_ENTRY.href, { cacheName: SHELL_CACHE }).then((cached) => cached ?? fetch(req)),
     );
     return;
   }

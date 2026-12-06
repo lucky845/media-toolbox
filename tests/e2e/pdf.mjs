@@ -112,18 +112,41 @@ try {
     await uploadAndProbe(pdf('split.pdf'));
     await page.getByRole('link', { name: '拆分', exact: true }).click();
     await range.fill('1,2');
-    const filenames = [];
-    page.on('download', (item) => filenames.push(item.suggestedFilename()));
+    const parts = [];
+    page.on('download', (item) => parts.push(item));
     await execute.click();
     await page.getByText('已导出 2 / 2 个文件').waitFor();
     await page.waitForFunction(() => document.readyState === 'complete');
     await expectDownloads();
     async function expectDownloads() {
       const deadline = Date.now() + 5000;
-      while (filenames.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
-      assert.deepEqual(filenames.sort(), ['part-1.pdf', 'part-2.pdf']);
+      while (parts.length < 2 && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 25));
+      assert.deepEqual(parts.map((part) => part.suggestedFilename()).sort(), ['part-1.pdf', 'part-2.pdf']);
+      const files = await Promise.all(parts.map(async (part) => readFile(await part.path())));
+      assert.ok(files.every((bytes) => bytes.subarray(0, 5).toString() === '%PDF-'));
+      assert.notDeepEqual(files[0], files[1]);
     }
   }
+  await page.reload();
+  await page.getByRole('link', { name: '提取文本', exact: true }).click();
+  await uploadAndProbe(pdf('text-source.pdf'));
+  await execute.click();
+  const preview = page.getByLabel('PDF 提取文本', { exact: true });
+  await preview.waitFor();
+  assert.match(await preview.innerText(), /Hello Page 1/);
+  const downloadTxt = page.getByRole('button', { name: '下载 TXT' });
+  for (let i = 0; i < 2; i++) {
+    const txtDone = page.waitForEvent('download');
+    await downloadTxt.click();
+    const txt = await txtDone;
+    assert.equal(txt.suggestedFilename(), 'text-source.txt');
+    assert.match(await readFile(await txt.path(), 'utf8'), /Hello Page 1/);
+  }
+  await page.getByRole('link', { name: '任务中心' }).click();
+  await page.getByRole('heading', { name: '已完成 · 1 项' }).waitFor();
+  assert.equal(await page.getByRole('button', { name: '保存', exact: true }).count(), 0);
+  await page.getByRole('button', { name: '清除已完成' }).click();
+  await page.getByRole('heading', { name: '队列中暂无任务' }).waitFor();
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ pass: true, firstPages, secondPages, mergedPages, fileCountLimit: 50 }));
 } finally {

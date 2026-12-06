@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { webVideoEngines } from './videoBackend';
+import { webVideoEngines } from './videoCapabilities';
 
 describe('webVideoEngines', () => {
   it('reports WebCodecs when both encoder and decoder are present', () => {

@@ -1,9 +1,39 @@
 use super::output::publish_video_output;
 use super::probe::{video_probe, VideoProbeArgs};
-use super::transcode::{select_encoder, select_webm_audio, WebmAudioEncoder};
+use super::transcode::{
+    select_encoder, select_webm_audio, transcode_video, VideoTranscodeArgs, WebmAudioEncoder,
+};
 use crate::sidecar;
 use media_core::video::args::{build_transcode_args, RateMode, TranscodeParams};
+use media_native::cancel::{TaskGuard, TaskRegistry};
 use media_ports::{ErrorCode, ToolError};
+use std::path::{Path, PathBuf};
+
+fn regression_sidecars() -> Option<(PathBuf, PathBuf)> {
+    let programs = (
+        sidecar::binary_path("ffmpeg"),
+        sidecar::binary_path("ffprobe"),
+    );
+    if let Some(expected) = std::env::var_os("MEDIA_TOOLBOX_TEST_SIDECAR_DIR") {
+        let expected = Path::new(&expected).canonicalize().unwrap();
+        for program in [&programs.0, &programs.1] {
+            let resolved = program.as_ref().expect("缺少桌面发布用 sidecar");
+            assert_eq!(resolved.parent().unwrap().canonicalize().unwrap(), expected);
+        }
+        let status = sidecar::probe();
+        assert!(status.ffmpeg_ok && status.ffprobe_ok);
+        assert!(!status.gpl_risk);
+    }
+    programs.0.zip(programs.1)
+}
+
+fn allow_skipping_video_regression(reason: &str) {
+    assert!(
+        std::env::var_os("MEDIA_TOOLBOX_TEST_SIDECAR_DIR").is_none(),
+        "{reason}"
+    );
+    eprintln!("Skipping: {reason}");
+}
 
 #[test]
 fn test_publish_video_output_failure_and_cancel_leave_no_partial_file() {
@@ -53,69 +83,66 @@ fn test_publish_video_output_only_replaces_existing_output_on_success() {
 
 #[test]
 fn select_encoder_lgpl_prefers_hardware() {
-    let mut side = sidecar::SidecarProbe::default();
-    side.encoders.push("h264_videotoolbox".into());
+    let encoders = ["h264_videotoolbox".into()];
     assert_eq!(
-        select_encoder(&side, "mp4").unwrap().as_deref(),
+        select_encoder(&encoders, "mp4").unwrap().as_deref(),
         Some("h264_videotoolbox")
     );
 }
 
 #[test]
 fn select_encoder_lgpl_no_h264_errors() {
-    let side = sidecar::SidecarProbe::default();
-    assert!(select_encoder(&side, "mp4").is_err());
+    assert!(select_encoder(&[], "mp4").is_err());
 }
 
 #[test]
 fn select_encoder_webm_uses_vp9() {
-    let mut side = sidecar::SidecarProbe::default();
-    side.encoders.push("libvpx-vp9".into());
+    let encoders = ["libvpx-vp9".into()];
     assert_eq!(
-        select_encoder(&side, "webm").unwrap().as_deref(),
+        select_encoder(&encoders, "webm").unwrap().as_deref(),
         Some("libvpx-vp9")
     );
 }
 
 #[test]
 fn select_webm_audio_uses_available_encoder_in_preference_order() {
-    let mut side = sidecar::SidecarProbe::default();
+    let mut encoders = Vec::new();
     assert_eq!(
-        select_webm_audio(&side).unwrap_err().code,
+        select_webm_audio(&encoders).unwrap_err().code,
         ErrorCode::CodecUnsupported
     );
-    side.encoders.push("opus".into());
+    encoders.push("opus".into());
     assert_eq!(
-        select_webm_audio(&side).unwrap(),
+        select_webm_audio(&encoders).unwrap(),
         WebmAudioEncoder::NativeOpus
     );
-    side.encoders.push("libvorbis".into());
+    encoders.push("libvorbis".into());
     assert_eq!(
-        select_webm_audio(&side).unwrap(),
+        select_webm_audio(&encoders).unwrap(),
         WebmAudioEncoder::LibVorbis
     );
-    side.encoders.push("libopus".into());
-    assert_eq!(select_webm_audio(&side).unwrap(), WebmAudioEncoder::LibOpus);
+    encoders.push("libopus".into());
+    assert_eq!(
+        select_webm_audio(&encoders).unwrap(),
+        WebmAudioEncoder::LibOpus
+    );
 }
 
 #[test]
 fn webm_transcode_preserves_audio_with_available_sidecar_encoders() {
     use std::process::Command;
 
-    let (Some(ffmpeg), Some(ffprobe)) = (
-        sidecar::binary_path("ffmpeg"),
-        sidecar::binary_path("ffprobe"),
-    ) else {
+    let Some((ffmpeg, ffprobe)) = regression_sidecars() else {
         eprintln!("Skipping: FFmpeg and ffprobe are required");
         return;
     };
-    let side = sidecar::probe();
-    let Ok(video_encoder) = select_encoder(&side, "webm") else {
-        eprintln!("Skipping: FFmpeg has no VP9 encoder");
+    let encoders = sidecar::video_encoders(&ffmpeg);
+    let Ok(video_encoder) = select_encoder(&encoders, "webm") else {
+        allow_skipping_video_regression("FFmpeg has no VP9 encoder");
         return;
     };
-    if select_webm_audio(&side).is_err() {
-        eprintln!("Skipping: FFmpeg has no WebM audio encoder");
+    if select_webm_audio(&encoders).is_err() {
+        allow_skipping_video_regression("FFmpeg has no WebM audio encoder");
         return;
     }
     let fixture =
@@ -129,7 +156,7 @@ fn webm_transcode_preserves_audio_with_available_sidecar_encoders() {
         (WebmAudioEncoder::LibVorbis, "vorbis"),
         (WebmAudioEncoder::NativeOpus, "opus"),
     ] {
-        if !side.encoders.iter().any(|e| e == encoder.as_str()) {
+        if !encoders.iter().any(|e| e == encoder.as_str()) {
             continue;
         }
         let params = TranscodeParams {
@@ -184,9 +211,6 @@ fn video_probe_reads_fixture_metadata() {
         .parent()
         .unwrap();
     let fixture = root.join("tests/fixtures/sample.mp4");
-    if !fixture.exists() {
-        return;
-    }
     let r = video_probe(VideoProbeArgs {
         input_path: fixture.to_string_lossy().into_owned(),
     });
@@ -196,4 +220,86 @@ fn video_probe_reads_fixture_metadata() {
     assert_eq!(p.height, 240);
     assert!(p.duration_sec > 0.9 && p.duration_sec < 1.1);
     assert!(p.has_audio);
+}
+
+#[test]
+fn rotated_video_transcode_uses_display_dimensions_and_can_retry_after_cancel() {
+    let Some((ffmpeg, ffprobe)) = regression_sidecars() else {
+        eprintln!("Skipping: FFmpeg and ffprobe are required");
+        return;
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/sample.mp4");
+    let source = dir.path().join("旋转 样例.mp4");
+    let remux = std::process::Command::new(&ffmpeg)
+        .args(["-v", "error", "-display_rotation", "90", "-i"])
+        .arg(fixture)
+        .args(["-map", "0", "-c", "copy"])
+        .arg(&source)
+        .output()
+        .unwrap();
+    assert!(
+        remux.status.success(),
+        "{}",
+        String::from_utf8_lossy(&remux.stderr)
+    );
+
+    let input_path = source.to_string_lossy().into_owned();
+    let probe = video_probe(VideoProbeArgs {
+        input_path: input_path.clone(),
+    })
+    .unwrap();
+    assert_eq!((probe.width, probe.height), (240, 320));
+    assert!(probe.format_name.split(',').any(|name| name == "mp4"));
+
+    if select_encoder(&sidecar::video_encoders(&ffmpeg), "webm").is_err() {
+        allow_skipping_video_regression("FFmpeg has no VP9 encoder");
+        return;
+    }
+    let args = VideoTranscodeArgs {
+        input_path,
+        container: "webm".into(),
+        bitrate_mbps: 1.0,
+        scale_percent: 50,
+        fps: None,
+        keep_audio: false,
+        task_id: "rotated-video-retry".into(),
+    };
+    {
+        let guard = TaskGuard::new(&args.task_id);
+        let result = transcode_video(&args, guard.token(), &|_| {
+            assert!(TaskRegistry::global().cancel(&args.task_id));
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    let guard = TaskGuard::new(&args.task_id);
+    let result = transcode_video(&args, guard.token(), &|_| {}).unwrap();
+    assert_eq!((result.out_width, result.out_height), (120, 160));
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    let encoded = std::process::Command::new(ffprobe)
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height,sample_aspect_ratio",
+            "-of",
+            "csv=p=0",
+        ])
+        .arg(&result.output_path)
+        .output()
+        .unwrap();
+    assert!(
+        encoded.status.success(),
+        "{}",
+        String::from_utf8_lossy(&encoded.stderr)
+    );
+    assert_eq!(
+        String::from_utf8_lossy(&encoded.stdout).trim(),
+        "120,160,1:1"
+    );
 }

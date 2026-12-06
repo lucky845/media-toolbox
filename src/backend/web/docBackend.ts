@@ -8,6 +8,9 @@
 // Word↔PDF 结构化转换：由前端 mammoth/pdf-lib/docx 完成（Phase 4 后续接入），
 // 这里先返回核心提示与结构化文本，UI 常驻保真度声明。
 
+import { downloadOutput } from './downloadOutput';
+import { pickWebFiles } from './pickFiles';
+import { waitWithAbort } from '@/shared/waitWithAbort';
 import { wasmPairUrls } from './wasmPairUrls';
 import { PROTOCOL_VERSION, type DocWorkerPayload, type FromWorker, type ToWorker } from './workers/protocol';
 import type {
@@ -15,6 +18,7 @@ import type {
   Capabilities,
   InputRef,
   Limits,
+  OutputData,
   PdfMeta,
   RunOptions,
   TaskPayload,
@@ -37,20 +41,6 @@ function workerError(code: 'INTERNAL' | 'WASM_LOAD_FAILED', message: string, cau
     retryable: true,
     desktopHint: false,
   };
-}
-
-async function waitForPreparation<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
-  let onAbort: () => void = () => {};
-  const cancelled = new Promise<never>((_, reject) => {
-    onAbort = () => reject(CANCELLED);
-    signal.addEventListener('abort', onAbort, { once: true });
-    if (signal.aborted) onAbort();
-  });
-  try {
-    return await Promise.race([work, cancelled]);
-  } finally {
-    signal.removeEventListener('abort', onAbort);
-  }
 }
 
 interface Pending {
@@ -256,14 +246,17 @@ export class DocBackend implements Backend {
   }
 
   /** 探测 PDF 元信息（只读，不修改文件） */
-  async probePdf(ref: InputRef): Promise<PdfMeta> {
+  async probePdf(ref: InputRef, signal?: AbortSignal): Promise<PdfMeta> {
+    signal?.throwIfAborted();
     if (ref.file) checkPdfBytes(ref.file.size);
-    await this.init();
+    await waitWithAbort(this.init(), signal);
+    signal?.throwIfAborted();
     const w = this.worker;
-    const buf = ref.file ? await ref.file.arrayBuffer() : new ArrayBuffer(0);
+    const buf = ref.file ? await waitWithAbort(ref.file.arrayBuffer(), signal) : new ArrayBuffer(0);
+    signal?.throwIfAborted();
     if (!w || this.worker !== w) throw workerError('INTERNAL', '读取文件期间文档 Worker 已停止');
     const taskId = `probe-${Math.random().toString(36).slice(2, 10)}`;
-    return new Promise((resolve, reject) => {
+    const request = new Promise<PdfMeta>((resolve, reject) => {
       const cleanup = () => {
         clearTimeout(timer);
         this.probes.delete(taskId);
@@ -282,10 +275,11 @@ export class DocBackend implements Backend {
         probe.reject(e);
       }
     });
+    return waitWithAbort(request, signal).finally(() => this.probes.get(taskId)?.reject(signal?.reason));
   }
 
-  async probe(ref: InputRef): Promise<unknown> {
-    return this.probePdf(ref);
+  async probe(ref: InputRef, signal?: AbortSignal): Promise<unknown> {
+    return this.probePdf(ref, signal);
   }
 
   async run(task: TaskPayload, opts: RunOptions): Promise<TaskResult> {
@@ -305,11 +299,11 @@ export class DocBackend implements Backend {
       payload = operation;
     }
 
-    await waitForPreparation(this.init(), opts.signal);
+    await waitWithAbort(this.init(), opts.signal, CANCELLED);
     if (opts.signal.aborted) throw CANCELLED;
     const w = this.worker;
-    const buffers = await waitForPreparation(
-      Promise.all(files.map((file) => file.arrayBuffer())), opts.signal,
+    const buffers = await waitWithAbort(
+      Promise.all(files.map((file) => file.arrayBuffer())), opts.signal, CANCELLED,
     );
     if (opts.signal.aborted) throw CANCELLED;
     if (!w || this.worker !== w) throw workerError('INTERNAL', '读取文件期间文档 Worker 已停止');
@@ -356,44 +350,12 @@ export class DocBackend implements Backend {
     this.resetWorker(workerError('INTERNAL', '其他任务取消后文档 Worker 已停止，请重试'));
   }
 
-  async pickFiles(accept: string, multiple: boolean): Promise<InputRef[]> {
-    return new Promise((resolve) => {
-      const input = document.createElement('input');
-      input.type = 'file';
-      input.accept = accept;
-      input.multiple = multiple;
-      input.style.display = 'none';
-      document.body.appendChild(input);
-      let done = false;
-      const finish = (refs: InputRef[]) => {
-        if (done) return;
-        done = true;
-        input.remove();
-        resolve(refs);
-      };
-      input.onchange = () => {
-        finish(Array.from(input.files ?? []).map((f) => ({ file: f, name: f.name, size: f.size })));
-      };
-      window.addEventListener('focus', () => {
-        setTimeout(() => {
-          if (!done && (!input.files || input.files.length === 0)) finish([]);
-        }, 300);
-      }, { once: true });
-      input.click();
-    });
+  pickFiles(accept: string, multiple: boolean): Promise<InputRef[]> {
+    return pickWebFiles(accept, multiple);
   }
 
-  async saveOutput(bytes: Uint8Array, name: string): Promise<'downloaded' | 'saved' | 'cancelled'> {
-    const blob = new Blob([bytes.slice().buffer as ArrayBuffer], { type: 'application/octet-stream' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = name;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    return 'downloaded';
+  async saveOutput(bytes: OutputData, name: string): Promise<'downloaded' | 'saved' | 'cancelled'> {
+    return downloadOutput(bytes, name);
   }
 
   dispose(): void {

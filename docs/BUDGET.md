@@ -1,6 +1,6 @@
-# 体积与流量预算（Phase 0 交付物 5/8）
+# 体积与流量预算
 
-> 结论先行：**体积不是我们的约束（用掉 1 GB 上限的不到 2%），流量与 10 分钟部署超时才是。** 所以优先级是「分包 + 懒加载 + Service Worker 缓存」，而不是「把 wasm 再压 50 KB」。
+> v0.2.10 本地生产构建共 6.04 MiB。离线首装耗时、页面内存采样及复现命令见 [性能基准](benchmarks.md)。
 > 所有数字标注 **[实测]** / **[推算]** / **[待测]**；待测项在 Phase 1/2 的 CI 里落地成闸门。
 
 ---
@@ -13,101 +13,36 @@
 | 应用代码（features/state/components 拆包） | 约 220 KB | 约 70 KB | 约 58 KB **[推算]** | Vite build | 首屏 + 按路由懒加载 |
 | CSS | 约 45 KB | 约 9 KB | 约 7 KB **[推算]** | Vite build | 首屏 |
 | `index.html` + manifest + 图标 | 约 30 KB | 约 12 KB | — **[推算]** | 手写 | 首屏 |
-| **`core-image.wasm`**（image+color，JPEG/PNG/WebP/GIF/BMP/TIFF/QOI/ICO） | **1208 KB [v0.2.3 实测]** | **419 KB [v0.2.3 实测]** | **326 KB [v0.2.3 实测]** | `crates/wasm --features image`，启用 QOI/ICO | 进入图片页时 |
-| **`core-doc.wasm`**（lopdf 结构操作） | 约 1.5 MB | 约 0.55 MB | **约 0.45 MB [待测]** | `crates/wasm --features doc` | 进入 PDF 编辑时 |
+| **`core_image_bg.wasm`**（JPEG/PNG/WebP/GIF/BMP/TIFF/QOI/ICO） | **1,184 KiB** | **420 KiB** | **327 KiB** | `crates/wasm --features image`，启用 QOI/ICO | 图片 Worker 与 SW 预缓存 |
+| **`core_doc_bg.wasm`**（lopdf 结构操作） | **1,874 KiB** | **736 KiB** | **567 KiB** | `crates/wasm --features doc,video,office` | PDF Worker 与 SW 预缓存 |
 | `pdf.js`（`pdf.min.mjs` + `pdf.worker.min.mjs`） | **1.748 MB [实测]**（474+1272 KB） | **516 KB [实测]**（137+380 KB） | **424 KB [实测]**（113+311 KB） | `pdfjs-dist 6.5.438` | 进入 PDF 渲染时（主线程动态 import） |
-| pdf.js 标准字体 10 个 `.pfb`（`standard_fonts/`） | 约 1.3 MB **[实测目录]** | — | 低（PFB 已压缩） | `pdfjs-dist/standard_fonts`，构建期拷入 `dist/pdfjs/` | 渲染未嵌入标准字体的 PDF 时；SW 全量预缓存 |
-| `mammoth`（docx 解析，动态 import 独立 chunk） | **298 KB [实测]** | **87 KB [实测]** | **74 KB [实测]** | mammoth 1.13.0 | 进入文档页且选 docx2pdf 时 |
-| `pdf-lib` + `fontkit`（结构化生成 PDF） | 约 1.1 MB | 约 320 KB | 约 260 KB **[推算]** | npm | 同上 |
-| 中文字体子集 `NotoSansSC-subset.woff2`（GB2312 6763 字） | 8.3 MB 源 → **1.27 MB woff2 [实测]** | — | 1.27 MB | 构建期 `subset-fonts.mjs` | **仅**「结构化生成含中文的 PDF」时 |
-| WebCodecs 转码链（`mp4box` + `mp4-muxer` + `webm-muxer` + `videoBackend` 胶水，实测并入 `index-*.js`） | — | **index chunk 90 KB gzip [实测]**（全站入口，含图片/PDF/视频胶水） | **见 dist 合计** | npm | 进入视频页时（代码随入口一起加载，编解码由浏览器原生执行不占包体） |
-| **可选**：`@ffmpeg/core`（单线程） | **31 MB [实测]** | **9.7 MB [实测]** | **6.9 MB [实测]** | `@ffmpeg/core 0.12.10` | **只有用户点「改用 ffmpeg.wasm」才下载** |
-| **可选**：`@ffmpeg/ffmpeg` 包装 + worker | 约 120 KB | 约 38 KB | 约 33 KB **[推算]** | npm | 同上 |
+| pdf.js 标准字体 10 个 `.pfb`（`standard_fonts/`） | 196 KiB | 176 KiB | 166 KiB | `pdfjs-dist/standard_fonts`，构建期拷入 `dist/pdfjs/` | 渲染未嵌入标准字体的 PDF 时；SW 全量预缓存 |
+| DOCX 解析 Worker（含 `mammoth`） | **约 301 KB** | **约 88 KB** | — | mammoth 1.13.0 | 执行 DOCX 结构化转换时启动，可由离线预缓存提供 |
+| WebCodecs 转码链（`mp4box` + `mp4-muxer` + `webm-muxer`） | 266 KiB | 63 KiB | 53 KiB | `videoBackend` 分包 | 选择视频与 SW 预缓存 |
 
-**dist 合计**：
-
-| 口径 | 原始 | 首访传输（br） |
-|---|---|---|
-| 图片 wasm 优化构建（v0.2.3 实测） | **约 1.21 MB** | **约 0.33 MB brotli** |
-| 全部功能（Phase 4 完成后推算） | 约 14.6 MB | 约 2.0 MB |
-| 含可选 ffmpeg（在站点上，但懒加载） | 约 45.6 MB | 同上（不点不下载） |
-
-对照 Pages 上限 1 GB：图片 wasm 优化构建占约 **0.12%**，全部功能估算占 1.5%。结论：**体积从来不是约束**。
-当前图片 wasm 启用 QOI 与 ICO；AVIF 编码和 oxipng 未启用，因此不是本版本的编码能力。
-
-> 实测比估算小 5–10 倍。估算偏保守的原因是「把所有可能的功能都算进首屏」，
-> 而实际的分包懒加载让首屏只含外壳。这条差异已记入 `docs/benchmarks.md`。
+`dist` 共 6.04 MiB。首屏 React 与应用 JS 约 109 KiB gzip。实际传输量取决于服务器压缩与缓存。WASM 体积由构建脚本记录。[WASM 体积报告](wasm-size.json)
 
 ---
 
-## 2. 首访与按需下载的路径
+## 2. 首访与离线预缓存
 
-```
-首访（只打开首页）
-  index.html + 外壳 JS/CSS + 图标                      ≈ 120 KB br
-  [SW 注册 + 预缓存外壳]
-
-进入「图片」页
-  + core-image.wasm                                    ≈ 1.05 MB br
-进入「PDF」页
-  + core-doc.wasm (1.4 MB) + pdf.js (424 KB)           ≈ 0.86 MB br
-进入「视频」页（WebCodecs 路线）
-  + mp4box/mp4-muxer/webm-muxer 胶水                    ≈ 0.09 MB gzip [实测]
-  编解码由浏览器原生执行，不下载编解码器 wasm
-  [若点「改用 ffmpeg.wasm」→ +9.7 MB gzip / 6.9 MB br]
-进入「文档」页
-  + mammoth + pdf-lib                                   ≈ 0.39 MB br
-  [若需要生成含中文的 PDF → +1.27 MB 字体]
-```
-
-关键点：**wasm 与字体都不在首屏**。首屏只有约 120 KB br，这是「回头客零流量」能成立的前提——SW 只需要保住外壳与已用过的分包。
+首屏载入 HTML、JS、CSS 和图标。各工具在使用时启动自己的模块或 Worker。支持 Service Worker 的环境会在后台预缓存入口、工具分包、WASM、PDF.js 与标准字体，预缓存流量需与首屏流量一并考虑。当前在线版不分发 `ffmpeg.wasm`。
 
 ---
 
 ## 3. 流量预算（对 100 GB/月的软限）
 
-### 3.1 三种访客画像
+### 3.1 回访成本
 
-| 画像 | 下载内容 | 单次流量 |
-|---|---|---|
-| A. 只逛首页就走 | 外壳 | 约 0.12 MB |
-| B. 用图片压缩（最常见） | 外壳 + core-image.wasm | 依实际缓存资源计算 |
-| C. 图片 + PDF + 文档（重度） | 外壳 + image + doc + pdf.js + mammoth/pdf-lib | 约 2.43 MB |
-| D. C + 用了 ffmpeg.wasm 降级 | C + 9.7 MB | 约 12.1 MB |
-
-### 3.2 可承载的首访量
-
-按 **v0.2.3 图片 wasm 实测**口径（优化构建 Brotli = 0.33 MB；完整入口与其他资源另计）：
-
-```
-100 GB = 102 400 MB
-102 400 / 0.39 ≈ 262 000 次 / 月
-```
-
-按**全部功能**口径（新访客平均 1.5 MB br，即大部分是 B、少量 C；且**不计** SW 缓存带来的回访节省）：
-
-```
-102 400 / 1.5 ≈ 68 000 次新访客装载 / 月
-```
-
-按**悲观**口径（每个人都点 ffmpeg.wasm，12 MB/人）：
-
-```
-102 400 / 12.1 ≈ 8 400 次 / 月
-```
-
-即：**正常情况 6–7 万新访客/月，最坏情况 8 千/月**。个人开源工具的体量远低于此，所以 100 GB 不是风险；但这条推算解释了为什么 `ffmpeg.wasm` **绝不能**默认加载或预取——它一个人就能吃掉 80% 的预算。
-
-### 3.3 回访成本（SW 的价值）
-
-Pages 全站 `Cache-Control: max-age=600`（10 分钟）**[实测]**，也就是说纯靠 HTTP 缓存，10 分钟后的回访就要重新验证/下载。SW 用 `cache-first`（内容寻址文件）+ `network-first`（`index.html`）后：
+Pages 全站 `Cache-Control: max-age=600`（10 分钟）**[实测]**。仅使用 HTTP 缓存时，10 分钟后的回访需要重新验证或下载资源。Service Worker 优先从当前版本的缓存加载入口和静态资源。
 
 | 场景 | 无 SW | 有 SW |
 |---|---|---|
-| 10 分钟后回访、只用图片功能 | 重新验证 + 命中 304 或重下 ≈ 0.1–1.2 MB | **0 字节**（`index.html` 走 network-first 若 304 则 0 字节） |
-| 首次离线访问 | 不可用 | 可用（外壳 + 已用分包） |
+| 10 分钟后回访、只用图片功能 | 重新验证 + 命中 304 或重下 ≈ 0.1–1.2 MB | 已缓存的同版本入口和静态资源无需重下，浏览器单独检查 Service Worker 更新 |
+| 首次联网访问并完成预缓存后断网 | 不可用 | 应用与预缓存工具可继续使用 |
+| 安装新版本 | 依 HTTP 缓存而定 | SHA-256 匹配时复用旧缓存，只下载变化或缺失的资源 |
 
-结论：SW 不是「加分项」，它是「100 GB 预算下支撑回头客」的唯一手段。这也是为什么它必须在 Phase 3 就上，而不是留到 Phase 6。
+月度流量还取决于缓存启用率、用户是否完成首次安装，以及每次发布变化的资源量。当前版本未测线上压缩传输与用户分布。
 
 ---
 
@@ -144,30 +79,6 @@ Pages 全站 `Cache-Control: max-age=600`（10 分钟）**[实测]**，也就是
 
 ---
 
-## 5. 桌面安装包体积预算（对 300–400 MB 的预期）
+## 5. 桌面安装包
 
-| 组件 | macOS arm64 | Windows x64 | Linux x64 |
-|---|---|---|---|
-| Tauri 应用本体（Rust core + WebView 资源） | 约 12 MB | 约 14 MB | 约 14 MB |
-| FFmpeg sidecar（LGPL 构建） | 约 55 MB（静态）/ 约 35 MB（动态+so） | 约 70 MB | 约 60 MB |
-| ffprobe sidecar | 约 55 MB / 约 35 MB | 约 70 MB | 约 60 MB |
-| LibreOffice（若按 §8.2 方案 a 全量捆绑） | 约 286 MB（dmg 体积） | 约 359 MB（msi） | 约 211 MB（tar.gz） |
-| 中文字体子集 | 约 1.3 MB | 1.3 MB | 1.3 MB |
-| **安装包合计** | **约 210 MB**（若 ffmpeg 动态链接）～ **约 420 MB**（全静态 + LO） | 约 300–520 MB | 约 200–360 MB |
-
-注意 FFmpeg 静态与动态的差别：`-lgpl-shared` 构建是多文件（dll/dylib/so），压缩率高得多，也更符合 LGPL 的「可替换库」精神。**建议用 shared 版**（见 `docs/ARCHITECTURE.md` §8.1）。
-
-> BtbN 的 `-lgpl-shared` 只提供 win64/winarm64/linux64/linuxarm64，**没有 macOS** **[实测]**。macOS 需要自己编（CI 里 `--disable-everything` 按需开编码器，约 15–25 MB）或用 Homebrew 的公式在构建期编。这一条是 Phase 5 的具体风险，已记入 `docs/PLAN.md`。
-
----
-
-## 6. 需要 Phase 1/2 用真实构建替换的「待测」项
-
-1. 继续监测 `core-image.wasm` 的 Brotli 体积；当前版本启用 QOI/ICO，AVIF/oxipng 未启用。
-2. `core-doc.wasm` 的体积（lopdf 的实际开销）。
-3. pdf.js 的 10 个标准字体（约 1.3 MB raw）由构建脚本全量拷入并进 SW 预缓存；
-   首次访问 PDF 渲染功能时已随 SW install 下载，后续回访零流量。
-4. 中文字体子集是否能把 1.27 MB 再压（按 Unicode 区段 + 按实际用到的字符两级子集）。
-5. `vite build` 后的首屏关键路径实际大小（`manualChunks` 策略的效果）。
-
-每项测完把 **[待测]** 改成 **[实测]** 并更新本文；`scripts/checks/check-budget.mjs` 的阈值同步调整一次，之后锁死。
+macOS 安装包携带构建期编译的 FFmpeg 与 ffprobe；Windows 与 Linux 使用 BtbN 静态 LGPL sidecar。LibreOffice 由用户按需安装。每个平台的实际安装包大小以桌面工作流的核验日志为准。[发布清单](CI.md#2-发布清单)

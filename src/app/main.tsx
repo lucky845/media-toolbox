@@ -8,6 +8,7 @@ import '@/styles/image.css';
 import '@/styles/tasks.css';
 import '@/styles/settings.css';
 import { installPdfJsMapCompat } from '@/backend/web/pdfMapCompat';
+import { hasPendingOutputs, useQueue } from '@/state/queue';
 
 installPdfJsMapCompat();
 const root = document.getElementById('root');
@@ -24,6 +25,27 @@ createRoot(root).render(
 // 注册成功后 capabilities().offline.installed 才会变 true，UI 文案同步更新。
 const isTauriRuntime = Object.prototype.hasOwnProperty.call(globalThis, '__TAURI_INTERNALS__') ||
   Object.prototype.hasOwnProperty.call(globalThis, '__TAURI__');
+
+const hasUnsavedResults = () => useQueue.getState().items.some(hasPendingOutputs);
+if (isTauriRuntime) {
+  void import('./confirmDesktopClose').then(({ confirmDesktopClose }) => confirmDesktopClose(hasUnsavedResults))
+    .catch(() => undefined);
+} else {
+  const confirmLeave = (event: BeforeUnloadEvent) => {
+    if (!hasUnsavedResults()) return;
+    event.preventDefault();
+    event.returnValue = true;
+  };
+  let listening = false;
+  useQueue.subscribe(({ items }, previous) => {
+    if (items === previous.items) return;
+    const pending = items.some(hasPendingOutputs);
+    if (pending === listening) return;
+    listening = pending;
+    if (pending) window.addEventListener('beforeunload', confirmLeave);
+    else window.removeEventListener('beforeunload', confirmLeave);
+  });
+}
 
 if (isTauriRuntime && 'serviceWorker' in navigator) {
   void navigator.serviceWorker.getRegistrations()

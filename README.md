@@ -52,26 +52,13 @@
 
 ---
 
-## v0.2.7 更新
+## v0.2.10 更新
 
-- 统一图片、PDF、视频和文档任务进度显示。无法计算精确进度的任务明确显示估算值，并在实际完成后补齐到 100%。
-- 队列总进度会标注包含估算值，失败和取消任务不会显示为已完成。
+- 批量 PDF 和任务中心可一次选目录导出。离开前会提醒保存结果，部分失败可在任务中心重试。
+- 快速换文件会停止等待旧探测；在线视频分块读取，DOCX 在独立 Worker 中解析。
+- 离线更新只下载变化或缺失的资源。新版就绪后，保存手头结果并关闭所有工具箱标签页，再重新打开即可启用。
 
 [查看完整更新日志](CHANGELOG.md)
-
-## v0.2.6 更新
-
-- 图片缩放与裁剪降低中间像素缓冲区占用，桌面端可对比原图和转换结果。
-- 修复 WebKit 环境的 PDF.js 预览兼容问题，并清除桌面端旧 Service Worker 缓存。
-- 修复在线 MP4 样本解析与降帧时间戳，桌面转码显示输入和输出大小。
-- 增加浏览器视频转码 smoke test，验证 B 帧、AAC 音轨、WebM 和降帧输出。
-
-## v0.2.4 更新
-
-- PDF 新增缩略图重排、密码加密 / 解密和多文件图片导出。
-- 批量图片导出为每份 PDF 使用独立渲染资源，输出名包含源文件名，单个损坏文件不影响其他文件。
-- 修复桌面端图片导入持续显示读取中，以及在线版图片导出文件名错误。
-- 使用加密 PDF 进行预览或其他编辑前，请先在「移除密码」中解密；新选文件后需要重新输入密码。
 
 ## 桌面版
 
@@ -125,14 +112,14 @@ npm run preview                              # 推荐：Vite 会给 .wasm 正确
 | 图片 压缩/裁剪/旋转/翻转/亮度对比度饱和度/缩放/EXIF 方向 | ✅ ≤20 MP、≤20 MB、每批 ≤50 张 | ✅ 软件不设像素与批量数量上限 | 单线程 wasm + Worker；桌面端 rayon |
 | 图片 格式转换 | ✅ JPEG/PNG/WebP/GIF/BMP/TIFF/QOI/ICO | ✅ 同在线版 | ICO 输出每边最多 256 像素；AVIF 编码未启用 |
 | 视频 压缩/格式转换 | ⚠️ 仅轻量 MP4(H.264)→MP4/WebM，≤200 MB、≤5 分钟 | ✅ FFmpeg sidecar（档位 L：无 libx264，H.264 走系统硬件编码） | 无 COOP/COEP → 单线程；编解码器由浏览器决定 |
-| 视频 元数据/首帧 | ✅ mp4box 轻量解析 | ✅ ffprobe | — |
+| 视频元数据 | ✅ mp4box 分块解析 | ✅ ffprobe | — |
 | PDF → 图片 | ✅ ≤100 页、≤200 DPI | ✅ 不限页数、≤400 DPI（复用 pdf.js） | pdf.js 按页渲染 + 虚拟化；阈值由 capabilities 注入 |
 | PDF 合并/拆分/旋转/提取/页面重排 | ✅ | ✅ | Rust `lopdf`，两端同一份；缩略图拖动或按钮调整顺序 |
 | PDF 密码加密/解密 | ✅ 支持批量 | ✅ 支持批量 | AES-256；密码不写入任务历史，加解密任务需重新输入密码后再次提交 |
-| PDF → Word / Word → PDF | ⚠️ 仅结构化（mammoth 读 docx，输出 JSON 段落） | ✅ LibreOffice headless 优先 + 结构化兜底 | 浏览器内没有 LibreOffice，不承诺高保真 |
-| 批量队列 | ✅ 1–2 Worker + 总进度/取消/重试 | ✅ rayon + 子进程池 | 队列级暂停；running 只能取消 |
-| 离线 | ✅ 首次加载后由 SW 缓存 | ✅ 完全离线 | 外壳 + wasm 分包预缓存；绝不缓存可选 ffmpeg 包 |
-| 大文件 | ❌ 超限中止 + 桌面版引导 | ✅ 流式 | wasm 32 位内存上限 + 峰值内存模型 |
+| PDF → Word / Word → PDF | ⚠️ 仅结构化，输出 JSON | ✅ 需另装 LibreOffice | 浏览器内没有 LibreOffice，不承诺高保真 |
+| 批量队列 | ✅ 总进度、取消与重试 | ✅ 同在线版 | 支持暂停接收新任务，运行中只能取消；加解密任务不保留密码 |
+| 离线 | ✅ 首次在线加载并完成预缓存后可用 | ✅ 完全离线 | 新版就绪后，等旧标签页关闭再启用 |
+| 大文件 | ⚠️ 超限时引导使用桌面版 | ✅ 视频由 FFmpeg 直接读写文件 | 图片、PDF 等处理仍受设备内存限制 |
 
 完整的逐项说明（含每个 ⚠️ 的具体原因）见站内「能力与限制」页与 [docs/CAPABILITIES.md](docs/CAPABILITIES.md)。
 
@@ -144,7 +131,7 @@ npm run preview                              # 推荐：Vite 会给 .wasm 正确
 | 视频 | 200 MB 且 5 分钟 | 不限 |
 | PDF | 100 页 | 不限 |
 | 峰值内存估算上限 | 512 MB | — |
-| 并发 | 2 | 4（可配） |
+| 任务队列并发 | 默认 1，可设为 2 | 默认 1，可设为 2 |
 
 超限行为：**在解码前中止**，返回带 `desktopHint: true` 的错误，弹窗给出 Releases 链接。
 
@@ -161,28 +148,16 @@ npm run preview                              # 推荐：Vite 会给 .wasm 正确
 
 | 产物 | 原始 | gzip | brotli |
 |---|---|---|---|
-| `core_image.wasm` | 1208 KB | 419 KB | 326 KB |
-| `core_doc.wasm` | 1981 KB | 687 KB | 531 KB |
-| `pdf.js`（main + worker） | 1748 KB | 516 KB | 424 KB |
-| `mammoth`（动态 import） | 298 KB | 87 KB | 74 KB |
-| 首屏 JS（React + 应用） | 354 KB | 90 KB | — |
-| **dist 合计** | **6.0 MB** | — | — |
+| `core_image.wasm` | 1,184 KiB | 420 KiB | 327 KiB |
+| `core_doc.wasm` | 1,874 KiB | 736 KiB | 567 KiB |
+| `pdf.js`（main + worker） | 1,705 KiB | 502 KiB | 414 KiB |
+| DOCX Worker（含 `mammoth`） | 294 KiB | 85 KiB | 73 KiB |
+| 首屏 JS（React + 应用） | 347 KiB | 109 KiB | 93 KiB |
+| **dist 合计** | **6.04 MiB** | — | — |
 
 占 GitHub Pages 1 GB 上限的 **0.6%**。结论：**体积不是本站的约束**。
 
-### 流量（100 GB/月软限）
-
-| 访客画像 | 单次流量 |
-|---|---|
-| 只逛首页 | ~0.12 MB |
-| 用一次图片压缩 | 依实际缓存资源计算 |
-| 图片 + PDF + 文档（重度） | ~2.43 MB |
-| 用了可选 ffmpeg.wasm 降级 | ~12.1 MB |
-
-按全功能口径（人均约 1.5 MB，不计 SW 缓存带来的回访节省）：**≈ 6.8 万新访客/月**；
-若人人都点 ffmpeg.wasm：**≈ 8400/月**。
-
-这就是为什么 `ffmpeg.wasm`（31 MB 原始 / 9.7 MB gzip）**绝不能默认加载** —— 它只在用户显式点击时才下载，且 GPL 声明常驻。
+首次安装离线缓存会在后台下载预缓存清单中的资源，并非只下载首屏 JS。回访命中缓存时无需重下同版资源。流量估算与发布阈值见 [体积与流量预算](docs/BUDGET.md)。
 
 ---
 
@@ -269,13 +244,14 @@ cd src-tauri && npm run tauri dev                           # 或 cargo tauri de
 ```bash
 cargo test --workspace                         # Rust 单元与集成测试，含 FFmpeg 集成测试
 (cd src-tauri && cargo test --lib)             # 桌面端 Tauri 命令测试
+npm run test:desktop                           # 使用随包 FFmpeg/ffprobe，需先准备 sidecar
 npm test                                       # 前端单元测试
 npm run verify:conformance                     # 图片双端一致性，逐字节相等
 node scripts/verify/run-pdf-conformance.mjs    # PDF 双端一致性（需先构建 native 示例和 WASM）
-node scripts/verify/benchmark.mjs              # B1 基准：12 MP Lanczos（3 次取中位数）
 npm run verify:single-source                   # 「一处改两端生效」的机器验证
 npm run test:e2e                               # 构建后运行完整浏览器套件，自动启动预览
 npm run test:e2e -- smoke video                # 仅运行指定场景
+npm run check:release                          # 版本号、锁文件与更新日志一致性
 ```
 
 运行视频 smoke test 前，安装 Chrome 和带 libx264 的 FFmpeg（含 ffprobe）。执行 `npm run build`，启动 `npm run preview`，然后在另一终端运行以下命令。
@@ -294,14 +270,11 @@ node scripts/checks/check-budget.mjs           # 体积预算
 node scripts/checks/check-notices.mjs          # 许可证声明完整性
 ```
 
+性能基准复现命令和采样边界见 [性能基准](docs/benchmarks.md)；跨平台测试覆盖见 [兼容性矩阵](docs/COMPATIBILITY.md#7-跨平台回归)。
+
 ## 发布流程
 
-1. 改 `CHANGELOG.md`，确认能力矩阵与文档同步。
-2. 本地跑通上面「测试」全部命令。
-3. 打 tag 并推送：`git tag -a vX.Y.Z -m "..." && git push origin vX.Y.Z`。
-4. `release-desktop` workflow 在 Windows / macOS / Linux 三平台构建并上传安装包；
-   `deploy-pages` 同步发布在线版。
-5. 产物命名：`MediaToolbox-<版本>-<平台>-<架构>.<扩展名>`。
+按 [发布清单](docs/CI.md#2-发布清单) 校验版本、CI 和安装包。在线版由 `main` 上的构建自动部署；桌面版推送版本标签后构建到 GitHub Release 草稿，待三平台产物核验后再公开。
 
 ---
 
@@ -312,17 +285,16 @@ node scripts/checks/check-notices.mjs          # 许可证声明完整性
 | `WebAssembly.instantiateStreaming` | 57+ | 52+ | 15+ | 三段降级加载器（已实现） |
 | Worker（module 类型） | 80+ | 114+ | 15+ | 配置中可退回 iife |
 | Service Worker | 40+ | 44+ | 11.1+ | 已实现，首次加载后可离线 |
-| `OffscreenCanvas` | 69+ | 105+ | 16.4+ | 退回主线程 canvas |
+| `OffscreenCanvas` | 69+ | 105+ | 16.4+ | PDF 图片预览和导出需要支持；结构编辑不依赖它 |
 | `createImageBitmap`（含 resize） | 50+ | 42+ | 15+ | 退回 `<img>` 绘制 |
 | File System Access API | 86+ | ❌ | ❌ | 退回 `<a download>`（批量会多次下载） |
 | WebCodecs `VideoDecoder` | 94+ | 130+ | 16.4+ | 视频模块提示用桌面版 |
 | WebCodecs `VideoEncoder` | 94+ | 130+ | 16.4+（仅 video） | 同上 |
-| WebCodecs `AudioEncoder` | 94+ | 130+ | **26+** | Safari < 26 只能处理无声视频 |
 | `crossOriginIsolated` | — | — | — | **在 GitHub Pages 上恒为 false** → 无多线程 |
 
-- **Chrome / Edge 86+**：全部功能可用（阈值内）。批量输出走目录句柄。
+- **Chrome / Edge**：支持目录选择时，可以在 PDF 渲染页一次选目录导出，也可以从任务中心批量保存待保存结果。桌面版使用系统目录选择器。
 - **Firefox 130+**：图片 / PDF 全部可用；无 File System Access API，批量导出会触发多次下载。
-- **Safari 16.4+**：图片 / PDF 可用；WebCodecs 仅 video 部分，**有声视频转码需 26+**。
+- **Safari**：是否可转码取决于实际探测的 WebCodecs 支持。在线版只在 MP4 输出时透传受支持的 AAC 音轨，不使用 `AudioEncoder`。
 - **更老版本**：图片与 PDF 结构编辑仍可用，视频模块显示「请用桌面版」。
 
 ---
@@ -335,7 +307,7 @@ node scripts/checks/check-notices.mjs          # 许可证声明完整性
 
 **Word↔PDF 为什么不是无损？** 浏览器里没有 LibreOffice，只能结构化转换；桌面版走 LibreOffice headless 保真度更高，但复杂排版仍可能丢失，不承诺无损。
 
-**ffmpeg.wasm 是 GPL，会默认下载吗？** 不会。它是可选降级，只有用户点击才加载；默认路径是浏览器原生 WebCodecs，无 GPL 义务。
+**在线版会下载 ffmpeg.wasm 吗？** 不会。当前版本未接入 `ffmpeg.wasm`，只使用浏览器原生 WebCodecs；需要更多格式请用桌面版。
 
 ---
 
@@ -348,7 +320,7 @@ node scripts/checks/check-notices.mjs          # 许可证声明完整性
 关键点（不要含糊）：
 
 - 在线版**默认不含任何 GPL 组件**。
-- 可选 `ffmpeg.wasm`：`@ffmpeg/ffmpeg` 包装是 MIT，但 **`@ffmpeg/core` 是 GPL-2.0-or-later**（构建含 `--enable-gpl --enable-libx264`）。**必须用户点击才下载**。
+- 未分发 `ffmpeg.wasm`；若将来接入，需单独遵循 `@ffmpeg/core` 的 GPL-2.0-or-later 许可证。
 - 桌面版 FFmpeg 为 **LGPL-2.1-or-later**（无 libx264/x265）；启动读 configure 行核验，发现 GPL 开关即标红并禁用视频模块。
 - LibreOffice 为 **MPL-2.0**；Noto Sans 为 **SIL OFL 1.1**（子集化后保留 OFL 全文）。
 - 带 `--enable-nonfree` / `libfdk_aac` 的 FFmpeg 构建**一律禁用**。

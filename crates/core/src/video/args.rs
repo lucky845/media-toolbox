@@ -288,17 +288,28 @@ pub fn parse_ffprobe(json: &str) -> Result<VideoMeta> {
         a.iter()
             .find(|s| s.get("codec_type").and_then(|t| t.as_str()) == Some("video"))
     });
+    let mut width = stream
+        .and_then(|s| s.get("width"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0) as u32;
+    let mut height = stream
+        .and_then(|s| s.get("height"))
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0) as u32;
+    let rotation = stream
+        .and_then(|s| s.get("side_data_list"))
+        .and_then(|s| s.as_array())
+        .and_then(|items| items.iter().find_map(|item| item.get("rotation")?.as_i64()))
+        .unwrap_or(0);
+    // FFmpeg applies display rotation before the scale filter.
+    if matches!(rotation.rem_euclid(360), 90 | 270) {
+        std::mem::swap(&mut width, &mut height);
+    }
 
     Ok(VideoMeta {
         duration_sec: duration,
-        width: stream
-            .and_then(|s| s.get("width"))
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0) as u32,
-        height: stream
-            .and_then(|s| s.get("height"))
-            .and_then(|x| x.as_u64())
-            .unwrap_or(0) as u32,
+        width,
+        height,
         codec: stream
             .and_then(|s| s.get("codec_name"))
             .and_then(|c| c.as_str())

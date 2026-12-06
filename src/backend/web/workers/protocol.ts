@@ -4,6 +4,7 @@ import type {
   TaskPayload,
   EncodeOptions,
   ImageMeta,
+  ImageProbeResult,
   ImageParams,
   ImageResultMeta,
   Limits,
@@ -33,6 +34,13 @@ export type ToWorker =
       /** 输入字节（transferable） */
       input: ArrayBuffer;
       inputName: string;
+    }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: 'probeBatch';
+      taskId: string;
+      /** Each input keeps its position so one bad file cannot shift later results. */
+      inputs: ArrayBuffer[];
     }
   | {
       v: typeof PROTOCOL_VERSION;
@@ -66,6 +74,12 @@ export type FromWorker =
       loadPath: string;
     }
   | { v: typeof PROTOCOL_VERSION; type: 'probed'; taskId: string; meta: ImageMeta }
+  | {
+      v: typeof PROTOCOL_VERSION;
+      type: 'probedBatch';
+      taskId: string;
+      results: ImageProbeResult[];
+    }
   | { v: typeof PROTOCOL_VERSION; type: 'progress'; taskId: string; p: Progress }
   | {
       v: typeof PROTOCOL_VERSION;
@@ -106,6 +120,10 @@ export function validateFromWorker(m: unknown): string[] {
     case 'probed':
     case 'cancelled':
       if (typeof o.taskId !== 'string') errs.push(`${String(o.type)} 缺少 taskId`);
+      break;
+    case 'probedBatch':
+      if (typeof o.taskId !== 'string') errs.push('probedBatch 缺少 taskId');
+      if (!Array.isArray(o.results)) errs.push('probedBatch 缺少 results');
       break;
     case 'progress':
       if (typeof o.taskId !== 'string') errs.push('progress 缺少 taskId');

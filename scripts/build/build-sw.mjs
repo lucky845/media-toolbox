@@ -12,7 +12,7 @@ import { createHash } from 'node:crypto';
 import { mkdir, writeFile, readdir, readFile } from 'node:fs/promises';
 
 const repo = resolve(import.meta.dirname, '../..');
-const outdir = join(repo, 'dist');
+const outdir = resolve(repo, process.argv[2] ?? 'dist');
 
 await mkdir(outdir, { recursive: true });
 
@@ -33,6 +33,7 @@ const files = await readdir(assetsDir);
 const extraAssets = files
   .filter((f) => /\.(js|css)$/.test(f))
   .map((f) => `assets/${f}`);
+extraAssets.push('manifest.webmanifest', 'icons/media-toolbox-mark.svg');
 
 // wasm 与胶水也在 install 时预缓存：
 // 运行时 fetch 缓存实测会出现 bodyLen=0 的空壳（请求体只能消费一次），
@@ -65,10 +66,13 @@ try {
 
 // 注入全局常量（base 相对路径）
 extraAssets.sort();
-const digest = createHash('sha256').update(code).update(JSON.stringify(extraAssets));
-digest.update(await readFile(join(outdir, 'index.html')));
-const version = digest.digest('hex').slice(0, 16);
-const injection = `self.__MT_CACHE_VERSION__=${JSON.stringify(version)};self.__MT_EXTRA_ASSETS__=${JSON.stringify(extraAssets)};\n`;
+const manifest = {};
+for (const asset of ['index.html', ...extraAssets]) {
+  manifest[asset] = createHash('sha256').update(await readFile(join(outdir, asset))).digest('hex');
+}
+const manifestJson = JSON.stringify(manifest);
+const version = createHash('sha256').update(code).update(manifestJson).digest('hex').slice(0, 16);
+const injection = `self.__MT_CACHE_VERSION__=${JSON.stringify(version)};self.__MT_ASSETS__=${manifestJson};\n`;
 code = injection + code;
 
 await writeFile(join(outdir, 'sw.js'), code, 'utf8');

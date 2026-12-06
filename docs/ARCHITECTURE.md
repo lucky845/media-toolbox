@@ -137,7 +137,9 @@ pub trait Parallel: Sync {
 - wasm32 线性内存上限 4 GB，浏览器单 tab 实际可用通常远低于此；输入输出各自还要在 JS 堆与 wasm 堆各有一份。
 - 峰值模型：`输入字节 + 解码 RGBA(W*H*4) + 编码器工作区(≈1–1.5×RGBA) + 输出字节`。
   20 MP 的 RGBA 是 80 MB，所以 20 MP 图的峰值约 `20MB + 80MB + 80MB + out ≈ 200 MB`。这是阈值定 20 MP 的算术依据，不是拍脑袋。
-- native 一律「流式读 + 临时文件 + 子进程」：图片可全量（单图 ≤ 200 MB 时才全量），视频/文档**绝不**全量进内存。
+- 已保存的队列结果释放二进制内容。图片批次与 PDF 图片导出使用 Blob 保留待保存结果；桌面图片批次仅回读用于对比的成品。
+- Web 视频通过 MP4 样本索引分块读取原文件。MP4 导出预留头部元数据空间并逐块封装，最终成品仍在内存中生成。
+- 桌面视频通过 FFmpeg 读写文件。桌面 PDF 预览与元信息共享一次文件读取，预览传输保留 64 MiB 上限。Web DOCX 解压与解析由独立 Worker 执行。
 
 ### 3.4 阈值（唯一来源 `crates/core/src/common/limits.rs`）
 
@@ -182,7 +184,7 @@ Web 端「超限」= 拒绝执行 + 明确文案，**不做「先试试看」**�
 | 自定义响应头 | **不支持**（官方 issue 明确无 ETA） | 无法设 COOP/COEP → `crossOriginIsolated === false` → 无 SharedArrayBuffer → **无 wasm threads / 无 rayon-wasm**。这是 D2 存在的原因 |
 | `.wasm` MIME | 实测 Pages 返回 `content-type: application/wasm` | `instantiateStreaming` 可用；但仍必须实现降级（见 §5.1） |
 | Cache-Control | 实测全站 `max-age=600`（10 分钟） | 回头客「零流量」不能只靠 HTTP 缓存，**必须靠 Service Worker**（SW 自己控制缓存策略） |
-| URL 版本化 | Pages 无法自定义长缓存头 | 用「文件名带 hash」实现内容寻址；`index.html` 走 SW 的 `network-first`，其余 `cache-first` |
+| URL 版本化 | Pages 无法自定义长缓存头 | Service Worker 按 SHA-256 校验预缓存资源，从旧缓存复制内容相同的文件，下载缺失或变化的文件。已受控页面继续使用同一版本的入口和资源，旧标签页关闭后才激活新版。 |
 | SPA rewrite | 无 | 用 **hash 路由**（`#/image`），选它的原因不是「省事」，而是 `404.html` 兜底在深层路径下会把相对资源路径搞乱 |
 | 部署超时 | 10 分钟 | Rust+wasm 全量构建约 2–4 分钟（有缓存时 <1 分钟），安全；但**不能**在部署 job 里现场编译 FFmpeg/LibreOffice |
 | 站点体积 | ≤ 1 GB | 全量 dist ≈ 14.6 MB，用掉 1.5%，不是约束；可选 ffmpeg 分包 +31 MB 原始（仅用户点击才下载） |

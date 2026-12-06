@@ -31,11 +31,10 @@ export async function getBackend(): Promise<Backend> {
   if (isTauriRuntime()) {
     // 动态 import：Web 构建里不会把桌面实现打进首屏包
     const { DesktopBackend } = await import('./desktop/desktopBackend');
-    instance = new DesktopBackend();
-  } else {
-    instance = new WebBackend();
+    // The import yields, so another startup caller may already have created the backend.
+    return instance ??= new DesktopBackend();
   }
-  return instance;
+  return instance = new WebBackend();
 }
 
 /** 同步拿到当前形态（仅用于日志/文案，不得用于功能分支） */

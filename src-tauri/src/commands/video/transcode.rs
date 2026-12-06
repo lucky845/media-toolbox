@@ -4,7 +4,7 @@ use super::output::publish_video_output;
 use super::probe::{video_probe, VideoProbeArgs};
 use crate::sidecar;
 use media_core::video::args::{build_transcode_args, RateMode, TranscodeParams};
-use media_native::cancel::TaskGuard;
+use media_native::cancel::{TaskCancel, TaskGuard};
 use media_native::process::run_with_progress;
 use media_ports::{ErrorCode, Progress, ToolError};
 use serde::{Deserialize, Serialize};
@@ -38,11 +38,11 @@ pub struct VideoTranscodeResult {
 
 /// 按档位 L 选择 H.264 编码器：优先系统硬件编码，没有则 libvpx VP9（webm），否则报错。
 pub(super) fn select_encoder(
-    side: &sidecar::SidecarProbe,
+    encoders: &[String],
     container: &str,
 ) -> Result<Option<String>, ToolError> {
     if container == "webm" {
-        if side.encoders.iter().any(|e| e == "libvpx-vp9") {
+        if encoders.iter().any(|e| e == "libvpx-vp9") {
             return Ok(Some("libvpx-vp9".into()));
         }
         return Err(ToolError::new(
@@ -59,12 +59,12 @@ pub(super) fn select_encoder(
         "h264_vaapi",
     ];
     for hw in order {
-        if side.encoders.iter().any(|e| e == hw) {
+        if encoders.iter().any(|e| e == hw) {
             return Ok(Some(hw.into()));
         }
     }
     // 若用户装了带 libx264 的构建，也可用（GPL 风险在 sidecar 探测时已标红提示）。
-    if side.encoders.iter().any(|e| e == "libx264") {
+    if encoders.iter().any(|e| e == "libx264") {
         return Ok(Some("libx264".into()));
     }
     Err(
@@ -91,17 +91,15 @@ impl WebmAudioEncoder {
 }
 
 /// Select a codec the packaged FFmpeg actually advertises, preferring standard WebM audio.
-pub(super) fn select_webm_audio(
-    side: &sidecar::SidecarProbe,
-) -> Result<WebmAudioEncoder, ToolError> {
-    if side.encoders.iter().any(|e| e == "libopus") {
+pub(super) fn select_webm_audio(encoders: &[String]) -> Result<WebmAudioEncoder, ToolError> {
+    if encoders.iter().any(|e| e == "libopus") {
         return Ok(WebmAudioEncoder::LibOpus);
     }
-    if side.encoders.iter().any(|e| e == "libvorbis") {
+    if encoders.iter().any(|e| e == "libvorbis") {
         return Ok(WebmAudioEncoder::LibVorbis);
     }
     // FFmpeg's native Opus encoder is experimental in n7.1, but WebM-compatible.
-    if side.encoders.iter().any(|e| e == "opus") {
+    if encoders.iter().any(|e| e == "opus") {
         return Ok(WebmAudioEncoder::NativeOpus);
     }
     Err(ToolError::new(
@@ -117,18 +115,49 @@ pub async fn video_transcode(
     args: VideoTranscodeArgs,
 ) -> Result<VideoTranscodeResult, ToolError> {
     let guard = TaskGuard::new(&args.task_id);
-    let cancel = guard.token().clone();
+    tokio::task::spawn_blocking(move || {
+        transcode_video(&args, guard.token(), &|p| {
+            let _ = app.emit(
+                "task://progress",
+                serde_json::json!({
+                    "taskId": args.task_id,
+                    "done": p.done,
+                    "total": p.total,
+                    "phase": p.phase.as_str(),
+                    "unit": match p.unit {
+                        media_ports::progress::Unit::Bytes => "bytes",
+                        media_ports::progress::Unit::Pixels => "pixels",
+                        media_ports::progress::Unit::Pages => "pages",
+                        media_ports::progress::Unit::Frames => "frames",
+                        media_ports::progress::Unit::Percent => "percent",
+                    },
+                }),
+            );
+        })
+    })
+    .await
+    .map_err(|e| ToolError::internal(format!("任务崩溃: {e}")))?
+}
+
+pub(super) fn transcode_video(
+    args: &VideoTranscodeArgs,
+    cancel: &TaskCancel,
+    on_progress: &dyn Fn(Progress),
+) -> Result<VideoTranscodeResult, ToolError> {
+    if cancel.is_cancelled() {
+        return Err(ToolError::cancelled());
+    }
 
     let ffmpeg = sidecar::binary_path("ffmpeg")
         .ok_or_else(|| ToolError::new(ErrorCode::BinaryMissing, &[("name", "ffmpeg")]))?;
-    let side = sidecar::probe();
+    let encoders = sidecar::video_encoders(&ffmpeg);
 
     // 输入元数据（用 ffprobe 拿时长，进度换算需要）
     let probe = video_probe(VideoProbeArgs {
         input_path: args.input_path.clone(),
     })?;
 
-    let hardware = select_encoder(&side, &args.container)?;
+    let hardware = select_encoder(&encoders, &args.container)?;
     let container = if args.container == "webm" {
         "webm"
     } else {
@@ -146,7 +175,7 @@ pub async fn video_transcode(
     };
     let keep_audio = args.keep_audio && probe.has_audio;
     let audio_encoder = if keep_audio && container == "webm" {
-        Some(select_webm_audio(&side)?.as_str().to_string())
+        Some(select_webm_audio(&encoders)?.as_str().to_string())
     } else {
         None
     };
@@ -176,49 +205,17 @@ pub async fn video_transcode(
     let dir = src.parent().unwrap_or_else(|| std::path::Path::new("."));
     let output = dir.join(format!("{stem}-converted-{}.{}", args.task_id, container));
 
-    let app_for_progress = app.clone();
-    let task_id = args.task_id.clone();
-    let staged_output = output.clone();
-    let ffmpeg_params = params.clone();
-    tokio::task::spawn_blocking(move || {
-        publish_video_output(&staged_output, |staged| {
-            if cancel.is_cancelled() {
-                return Err(ToolError::cancelled());
-            }
-            let argv =
-                build_transcode_args(&ffmpeg_params, &args.input_path, &staged.to_string_lossy())?;
-            let outcome = run_with_progress(
-                &ffmpeg,
-                &argv,
-                probe.duration_sec,
-                &cancel,
-                &|p: Progress| {
-                    let _ = app_for_progress.emit(
-                        "task://progress",
-                        serde_json::json!({
-                            "taskId": task_id,
-                            "done": p.done,
-                            "total": p.total,
-                            "phase": p.phase.as_str(),
-                            "unit": match p.unit {
-                                media_ports::progress::Unit::Bytes => "bytes",
-                                media_ports::progress::Unit::Pixels => "pixels",
-                                media_ports::progress::Unit::Pages => "pages",
-                                media_ports::progress::Unit::Frames => "frames",
-                                media_ports::progress::Unit::Percent => "percent",
-                            },
-                        }),
-                    );
-                },
-            )?;
-            if outcome.cancelled || cancel.is_cancelled() {
-                return Err(ToolError::cancelled());
-            }
-            Ok(())
-        })
-    })
-    .await
-    .map_err(|e| ToolError::internal(format!("任务崩溃: {e}")))??;
+    publish_video_output(&output, |staged| {
+        if cancel.is_cancelled() {
+            return Err(ToolError::cancelled());
+        }
+        let argv = build_transcode_args(&params, &args.input_path, &staged.to_string_lossy())?;
+        let outcome = run_with_progress(&ffmpeg, &argv, probe.duration_sec, cancel, on_progress)?;
+        if outcome.cancelled || cancel.is_cancelled() {
+            return Err(ToolError::cancelled());
+        }
+        Ok(())
+    })?;
 
     let output_bytes = std::fs::metadata(&output)
         .map_err(|e| ToolError::io(format!("读取输出大小失败: {}", e.kind())))?
