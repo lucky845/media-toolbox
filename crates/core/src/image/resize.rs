@@ -229,13 +229,13 @@ pub fn resize<P: Parallel>(
                 let source_limit = source_start.saturating_add(max_source_rows);
                 let mut source_end = v_taps.source_end(batch_start, sh);
                 let mut batch_end = batch_start + 1;
-                for next in batch_end..dh {
-                    let next_end = v_taps.source_end(next, sh);
+                while batch_end < dh {
+                    let next_end = v_taps.source_end(batch_end, sh);
                     if next_end > source_limit {
                         break;
                     }
                     source_end = next_end;
-                    batch_end = next + 1;
+                    batch_end += 1;
                 }
 
                 let needed = (source_end - source_start) * tile_stride;
