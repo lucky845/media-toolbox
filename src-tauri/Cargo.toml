@@ -7,7 +7,11 @@ description = "本地多媒体工具箱桌面版"
 
 [lib]
 name = "media_toolbox_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+# staticlib 只有 iOS/Android 目标需要；桌面构建用不到它，但每次编译都会额外产出一个
+# 带完整 DWARF 的 ~470 MB 静态库，并被复制进 target/debug/build/ 的历史变体目录。
+# 本项目只发布桌面端（见 tauri.conf.json 的 bundle.targets），所以这里不产出 staticlib。
+# 将来若要做移动端，再把 "staticlib" 加回来。
+crate-type = ["cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -37,3 +41,14 @@ lto = true
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# 开发构建默认 debug = 2，每个 crate 都带完整 DWARF。实测本 crate 的
+# debug/libmedia_toolbox_lib.rlib 里 ~98% 的段是 __DWARF（1324 段中仅 __text 64 段），
+# 这也是 target/debug 长期停在 19 GB 的主因。
+# line-tables-only 保留 panic 栈里的「文件:行号」，丢掉类型/变量信息，体积降一个量级。
+[profile.dev]
+debug = "line-tables-only"
+
+# 依赖不需要逐行调试信息，它们占的是同样的大头；排障时看的是本项目自己的代码。
+[profile.dev.package."*"]
+debug = false
